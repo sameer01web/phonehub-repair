@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   Users,
   UserPlus,
   Shield,
   Wrench,
   CheckCircle2,
-  RefreshCw,
   Layers,
   CheckSquare,
   Edit2,
@@ -29,8 +29,9 @@ import CustomSelect from "../components/CustomSelect";
 const ROLES = [
   { value: "owner", label: "Owner / Workshop Admin", color: "#0176d3", bg: "#e8f3fd", desc: "Full administrative access to workshop, finances & staff" },
   { value: "workshop_manager", label: "Workshop Manager", color: "#7955c7", bg: "#f1edff", desc: "Manages job allocations, workflows and reports" },
+  { value: "manager_team", label: "Workshop Coordinator (Manager Asst.)", color: "#673de6", bg: "#f3e8ff", desc: "Receives handed-over phones via OTP and manages repair job cards up to QC 2" },
   { value: "technician", label: "Technician", color: "#e68a2e", bg: "#fff5eb", desc: "Performs smartphone hardware & chip-level repairs" },
-  { value: "inventory", label: "Inventory / Warehouse", color: "#15945b", bg: "#e8f8f0", desc: "Manages spare parts, FIFO batches and goods receipts" },
+  { value: "inventory", label: "Inventory / Warehouse", color: "#15945b", bg: "#e8f8f0", desc: "Manages spare parts stock and goods received" },
   { value: "qc_inspector", label: "QC Inspector", color: "#0878d1", bg: "#e8f3fd", desc: "Conducts pre-repair and post-repair quality gate audits" },
   { value: "procurement", label: "Procurement Officer", color: "#b45309", bg: "#fef3c7", desc: "Manages suppliers and purchase orders" },
 ];
@@ -47,6 +48,7 @@ const SPECIALIZATIONS = [
 ];
 
 export default function StaffPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user, role: currentRole } = useAuth();
   const [staff, setStaff] = useState<Profile[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -55,7 +57,7 @@ export default function StaffPage() {
 
   const filteredStaff = useMemo(() => {
     if (roleFilter === "admin") {
-      return staff.filter((s) => s.role === "owner" || s.role === "workshop_manager");
+      return staff.filter((s) => s.role === "owner" || s.role === "workshop_manager" || s.role === "manager_team");
     }
     if (roleFilter === "technician") {
       return staff.filter((s) => s.role === "technician");
@@ -68,6 +70,18 @@ export default function StaffPage() {
     }
     return staff;
   }, [staff, roleFilter]);
+
+  // Watch for ?new=true query param to open add staff modal
+  useEffect(() => {
+    const isNew = searchParams.get("new") === "true";
+    if (isNew) {
+      setIsModalOpen(true);
+      // Clean up the URL without triggering navigation
+      const params = new URLSearchParams(searchParams);
+      params.delete("new");
+      setSearchParams(params, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
 
   // Add Staff Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -223,19 +237,53 @@ export default function StaffPage() {
 
   async function handleAddStaff(e: React.FormEvent) {
     e.preventDefault();
-    if (!email.trim() || !password.trim() || !fullName.trim()) {
-      setStatusMessage({ type: "error", text: "Please fill all required fields (Name, Email, Password)." });
+    const isTechOnly = selectedRole === "technician";
+    if (!fullName.trim()) {
+      setStatusMessage({ type: "error", text: "Please enter Full Name." });
       return;
     }
-    if (password.length < 6) {
-      setStatusMessage({ type: "error", text: "Password must be at least 6 characters long." });
-      return;
+    if (!isTechOnly) {
+      if (!email.trim() || !password.trim()) {
+        setStatusMessage({ type: "error", text: "Please fill all required fields (Name, Email, Password)." });
+        return;
+      }
+      if (password.length < 6) {
+        setStatusMessage({ type: "error", text: "Password must be at least 6 characters long." });
+        return;
+      }
     }
 
     setSubmitting(true);
     setStatusMessage(null);
 
     try {
+      let techNameWithSpec = fullName.trim();
+      if (isTechOnly && selectedSpec) {
+        techNameWithSpec = `${fullName.trim()} (${selectedSpec.replace(" Specialist", "")})`;
+      }
+
+      if (isTechOnly) {
+        if (!supabase) throw new Error("Supabase is not configured.");
+        const { error: profErr } = await supabase.from("profiles").insert({
+          id: crypto.randomUUID(),
+          full_name: techNameWithSpec,
+          role: "technician",
+          is_active: true,
+        });
+        if (profErr) throw new Error(profErr.message);
+
+        setStatusMessage({
+          type: "success",
+          text: `Technician "${fullName}" added successfully! Ready for Repair Job Card assignment.`,
+        });
+        setFullName("");
+        setEmail("");
+        setPassword("");
+        setIsModalOpen(false);
+        await loadData();
+        return;
+      }
+
       const url = import.meta.env.VITE_SUPABASE_URL;
       const key = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
@@ -247,11 +295,6 @@ export default function StaffPage() {
       const secondaryClient = createClient(url, key, {
         auth: { persistSession: false, autoRefreshToken: false },
       });
-
-      let techNameWithSpec = fullName.trim();
-      if (selectedRole === "technician" && selectedSpec) {
-        techNameWithSpec = `${fullName.trim()} (${selectedSpec.replace(" Specialist", "")})`;
-      }
 
       // 1. Sign up user through Auth
       const { data: authData, error: signUpError } = await secondaryClient.auth.signUp({
@@ -282,6 +325,7 @@ export default function StaffPage() {
             id: newUserId,
             full_name: techNameWithSpec,
             role: selectedRole,
+            email: email.trim(),
             is_active: true,
           });
         } catch (err) {
@@ -314,16 +358,10 @@ export default function StaffPage() {
       {/* Header */}
       <div className="page-head">
         <div>
-          <div className="eyebrow">WORKSHOP TEAM & ROLE MANAGEMENT</div>
-          <h1>Staff & Technician Management</h1>
-          <p>Manage workshop staff profiles, assign technicians to repair benches, and configure administrative roles.</p>
+          <div className="eyebrow" style={{ margin: 0 }}>Staff &amp; Technician Management</div>
         </div>
 
         <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
-          <button className="secondary-btn" onClick={loadData} title="Refresh">
-            <RefreshCw size={14} className={loading ? "spin" : ""} />
-            Refresh
-          </button>
           <button className="primary-btn" onClick={() => setIsModalOpen(true)}>
             <UserPlus size={16} />
             Add Staff / Technician
@@ -368,7 +406,7 @@ export default function StaffPage() {
       )}
 
       {/* Role Counts Summary (Clickable Interactive Cards) */}
-      <div className="responsive-grid-4" style={{ marginBottom: "22px" }}>
+      <div className="responsive-grid-4 goods-receipts-grid" style={{ marginBottom: "22px" }}>
         <div
           className={`stat-card clickable ${roleFilter === "admin" ? "active" : ""}`}
           onClick={() => setRoleFilter(roleFilter === "admin" ? "all" : "admin")}
@@ -402,7 +440,7 @@ export default function StaffPage() {
           <div className="stat-icon Green"><Layers size={18} /></div>
           <div className="stat-label">Inventory & Procurement</div>
           <div className="stat-value">{staff.filter((s) => s.role === "inventory" || s.role === "procurement").length}</div>
-          <div className="stat-foot">FIFO parts & goods receipts</div>
+          <div className="stat-foot">Parts stock &amp; goods received</div>
         </div>
 
         <div
@@ -453,24 +491,22 @@ export default function StaffPage() {
             <thead>
               <tr>
                 <th>Staff Name</th>
+                <th>Email</th>
                 <th>Role & Access Level</th>
                 <th>Status</th>
-                <th>Phones Repaired</th>
-                <th>Active Bench Work</th>
-                <th>User ID</th>
                 <th style={{ textAlign: "right" }}>Action</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: "center", padding: "30px", color: "#64748b" }}>
+                  <td colSpan={6} style={{ textAlign: "center", padding: "30px", color: "#64748b" }}>
                     Loading workshop staff profiles...
                   </td>
                 </tr>
               ) : filteredStaff.length === 0 ? (
                 <tr>
-                  <td colSpan={7} style={{ textAlign: "center", padding: "34px", color: "#64748b" }}>
+                  <td colSpan={6} style={{ textAlign: "center", padding: "34px", color: "#64748b" }}>
                     {roleFilter !== "all"
                       ? "No staff members match the selected role filter. Click the card again or 'Reset Filter' to see all."
                       : "No staff profiles registered yet."}
@@ -483,19 +519,6 @@ export default function StaffPage() {
                     color: "#64748b",
                     bg: "#f1f5f9",
                   };
-
-                  const activeJobCount = jobs.filter(
-                    (j) =>
-                      j.status !== "completed" &&
-                      j.status !== "delivered" &&
-                      j.assignments?.some((a) => a.technician_id === member.id)
-                  ).length;
-
-                  const repairedCount = jobs.filter(
-                    (j) =>
-                      (j.status === "completed" || j.status === "delivered") &&
-                      j.assignments?.some((a) => a.technician_id === member.id)
-                  ).length;
 
                   const isActive = isStaffMemberActive(member);
                   const isSelf = member.id === user?.id;
@@ -548,6 +571,12 @@ export default function StaffPage() {
                             )}
                           </div>
                         </div>
+                      </td>
+
+                      <td>
+                        <span style={{ fontSize: "12px", color: "#475569" }}>
+                          {member.email || (member.id === user?.id ? user?.email : null) || (member.role === "technician" ? "Tech Only (No Login)" : "—")}
+                        </span>
                       </td>
 
                       <td>
@@ -624,38 +653,6 @@ export default function StaffPage() {
                             {isActive ? "Active" : "Deactive"}
                           </span>
                         </div>
-                      </td>
-
-                      <td>
-                        <span
-                          className="tag"
-                          style={{
-                            background: repairedCount > 0 ? "#e8f8f0" : "#f1f5f9",
-                            color: repairedCount > 0 ? "#15945b" : "#64748b",
-                            fontWeight: 700,
-                            fontSize: "11px",
-                            padding: "4px 8px",
-                            borderRadius: "12px",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "4px",
-                          }}
-                        >
-                          <CheckCircle2 size={12} />
-                          {repairedCount} Phones Repaired
-                        </span>
-                      </td>
-
-                      <td>
-                        <b style={{ color: activeJobCount > 0 ? "#e68a2e" : "#64748b" }}>
-                          {activeJobCount} in progress
-                        </b>
-                      </td>
-
-                      <td>
-                        <span style={{ fontFamily: "monospace", fontSize: "10px", color: "#94a3b8" }}>
-                          {member.id.slice(0, 8)}…
-                        </span>
                       </td>
 
                       <td style={{ textAlign: "right" }}>
@@ -825,26 +822,21 @@ export default function StaffPage() {
                     </button>
                   </div>
 
-                  {/* Metrics Box */}
-                  <div className="mobile-part-metrics" style={{ gridTemplateColumns: "1fr 1fr" }}>
-                    <div className="mobile-part-metric-item">
-                      <span style={{ fontSize: "10px", color: "#64748b" }}>Repairs Completed</span>
-                      <b style={{ fontSize: "13px", color: repairedCount > 0 ? "#15945b" : "#64748b" }}>
-                        ✓ {repairedCount} phones
-                      </b>
-                    </div>
-                    <div className="mobile-part-metric-item">
-                      <span style={{ fontSize: "10px", color: "#64748b" }}>Active Bench Work</span>
-                      <b style={{ fontSize: "13px", color: activeJobCount > 0 ? "#e68a2e" : "#64748b" }}>
-                        🔧 {activeJobCount} in progress
-                      </b>
-                    </div>
-                  </div>
-
                   {/* Footer & Actions */}
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: "8px", borderTop: "1px dashed #e2e8f0" }}>
-                    <span style={{ fontFamily: "monospace", fontSize: "10px", color: "#94a3b8" }}>
-                      ID: {member.id.slice(0, 8)}…
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", paddingTop: "8px", borderTop: "1px dashed #e2e8f0" }}>
+                    <span
+                      style={{
+                        fontSize: "11px",
+                        color: "#475569",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                        minWidth: 0,
+                        flex: 1,
+                      }}
+                      title={member.email || (member.id === user?.id ? user?.email : undefined) || "No login email"}
+                    >
+                      {member.email || (member.id === user?.id ? user?.email : null) || (member.role === "technician" ? "Tech Only (No Login)" : "—")}
                     </span>
 
                     <div style={{ display: "flex", gap: "6px" }}>
@@ -920,47 +912,51 @@ export default function StaffPage() {
                   />
                 </div>
 
-                <div>
-                  <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600, display: "block", marginBottom: "4px" }}>
-                    Email Address *
-                  </label>
-                  <input
-                    type="email"
-                    placeholder="e.g. rahul.phonehub@gmail.com"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    style={{
-                      width: "100%",
-                      height: "38px",
-                      border: "1px solid #cbd5e1",
-                      borderRadius: "6px",
-                      padding: "0 10px",
-                      fontSize: "13px",
-                    }}
-                    required
-                  />
-                </div>
+                {selectedRole !== "technician" && (
+                  <>
+                    <div>
+                      <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600, display: "block", marginBottom: "4px" }}>
+                        Email Address *
+                      </label>
+                      <input
+                        type="email"
+                        placeholder="e.g. rahul.phonehub@gmail.com"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        style={{
+                          width: "100%",
+                          height: "38px",
+                          border: "1px solid #cbd5e1",
+                          borderRadius: "6px",
+                          padding: "0 10px",
+                          fontSize: "13px",
+                        }}
+                        required
+                      />
+                    </div>
 
-                <div>
-                  <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600, display: "block", marginBottom: "4px" }}>
-                    Login Password * (Min 6 characters)
-                  </label>
-                  <input
-                    type="password"
-                    placeholder="Set a secure password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    style={{
-                      width: "100%",
-                      height: "38px",
-                      border: "1px solid #cbd5e1",
-                      borderRadius: "6px",
-                      padding: "0 10px",
-                      fontSize: "13px",
-                    }}
-                    required
-                  />
-                </div>
+                    <div>
+                      <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600, display: "block", marginBottom: "4px" }}>
+                        Login Password * (Min 6 characters)
+                      </label>
+                      <input
+                        type="password"
+                        placeholder="Set a secure password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        style={{
+                          width: "100%",
+                          height: "38px",
+                          border: "1px solid #cbd5e1",
+                          borderRadius: "6px",
+                          padding: "0 10px",
+                          fontSize: "13px",
+                        }}
+                        required
+                      />
+                    </div>
+                  </>
+                )}
 
                 <div>
                   <label style={{ fontSize: "11px", color: "#475569", fontWeight: 600, display: "block", marginBottom: "4px" }}>

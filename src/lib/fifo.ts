@@ -207,43 +207,15 @@ export async function processGoodsReceiptFifo(
 export async function getGoodsReceiptsList(): Promise<GoodsReceipt[]> {
   if (!supabase) return [];
   try {
-    // 1. Fetch suppliers lookup to ensure supplier_name is always available
-    const supplierMap = new Map<string, string>();
-    try {
-      const { data: supData } = await supabase
-        .from("suppliers")
-        .select("id, supplier_name");
-
-      if (supData) {
-        supData.forEach((s: any) => {
-          if (s.id && s.supplier_name) {
-            supplierMap.set(s.id, s.supplier_name);
-          }
-        });
-      }
-    } catch {
-      // Ignore if direct suppliers select is restricted
-    }
-
-    // 2. Fetch goods receipts joined with purchase_orders, suppliers, and items
+    // Fetch goods receipts and item FIFO processing status without depending on removed purchase_orders
     const { data: grData, error: grError } = await supabase
       .from("goods_receipts")
       .select(`
         id,
         grn_number,
-        purchase_order_id,
         notes,
         received_date,
         created_at,
-        purchase_orders (
-          id,
-          po_number,
-          supplier_id,
-          suppliers (
-            id,
-            supplier_name
-          )
-        ),
         goods_receipt_items (
           id,
           fifo_processed_at
@@ -254,7 +226,7 @@ export async function getGoodsReceiptsList(): Promise<GoodsReceipt[]> {
     if (grError) throw grError;
     if (!grData) return [];
 
-    // 3. Fetch processed goods receipt IDs from stock_ledger for double processing check
+    // Fetch processed goods receipt IDs from stock_ledger for double processing check
     const processedSet = new Set<string>();
     try {
       const { data: ledgerData } = await supabase
@@ -271,22 +243,6 @@ export async function getGoodsReceiptsList(): Promise<GoodsReceipt[]> {
     }
 
     return grData.map((item: any) => {
-      const poObj = Array.isArray(item.purchase_orders)
-        ? item.purchase_orders[0]
-        : item.purchase_orders;
-
-      const supObj = Array.isArray(poObj?.suppliers)
-        ? poObj?.suppliers[0]
-        : poObj?.suppliers;
-
-      // Determine supplier_name from joined object or fallback lookup map
-      let supplierName: string | null = null;
-      if (supObj?.supplier_name) {
-        supplierName = supObj.supplier_name;
-      } else if (poObj?.supplier_id && supplierMap.has(poObj.supplier_id)) {
-        supplierName = supplierMap.get(poObj.supplier_id) || null;
-      }
-
       const grn = (item.grn_number || "").trim();
       const isTestReceipt = Boolean(
         grn.toUpperCase() === "TEST-GRN-001" ||
@@ -308,9 +264,9 @@ export async function getGoodsReceiptsList(): Promise<GoodsReceipt[]> {
       return {
         id: item.id,
         grn_number: grn || undefined,
-        purchase_order_id: item.purchase_order_id,
-        po_number: poObj?.po_number || undefined,
-        supplier_name: supplierName,
+        purchase_order_id: item.purchase_order_id ?? null,
+        po_number: undefined,
+        supplier_name: null,
         notes: item.notes,
         received_date: item.received_date,
         created_at: item.created_at,

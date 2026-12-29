@@ -12,14 +12,69 @@ export function inferPartCategory(name?: string, sku?: string, existingCategory?
   const text = `${name || ""} ${sku || ""}`.toLowerCase();
   if (text.includes("disp") || text.includes("screen") || text.includes("oled") || text.includes("lcd")) return "Display";
   if (text.includes("bat")) return "Battery";
+  if (text.includes("face id") || text.includes("faceid")) return "Face ID Parts";
   if (text.includes("cam") || text.includes("lens")) return "Camera";
-  if (text.includes("charg") || text.includes("flex") || text.includes("port") || text.includes("chf")) {
-    return "Charging Port";
+  if (text.includes("charg") || text.includes("flex") || text.includes("strip") || text.includes("chf")) {
+    return "Charging Flex/Strip";
   }
-  if (text.includes("spk") || text.includes("speak") || text.includes("mic") || text.includes("audio") || text.includes("loud")) return "Speaker / Mic";
-  if (text.includes("body") || text.includes("frame") || text.includes("hous") || text.includes("back glass") || text.includes("panel")) return "Body / Frame";
-  if (text.includes("ic") || text.includes("board") || text.includes("chip") || text.includes("strip") || text.includes("netwok") || text.includes("network")) return "Motherboard IC";
-  return existingCategory || "General";
+  if (text.includes("connect") || text.includes("port")) return "Connector";
+  if (text.includes("back glass") || text.includes("back panel")) return "Back Panel";
+  if (text.includes("body") || text.includes("frame") || text.includes("hous") || text.includes("panel")) return "Housing/Body";
+  if (text.includes("earpiece") || text.includes("ear")) return "Earpiece";
+  if (text.includes("mic")) return "Microphone";
+  if (text.includes("spk") || text.includes("speak") || text.includes("audio") || text.includes("loud")) return "Speaker";
+  if (text.includes("ic")) return "IC";
+  if (text.includes("board") || text.includes("chip") || text.includes("network")) return "Motherboard Parts";
+  return existingCategory || "Other";
+}
+
+/**
+ * Best-effort mirror from spare_parts -> parts so Suppliers & Purchases and Spare Parts share one central catalogue.
+ */
+async function syncSparePartToM14Parts(payload: {
+  sku: string;
+  name: string;
+  category: string;
+  stock_qty?: number;
+  unit_cost?: number;
+  min_stock?: number;
+  compatible_models?: string;
+}) {
+  if (!supabase) return;
+  try {
+    const cleanSku = payload.sku.trim().toUpperCase();
+    const { data: existing } = await supabase
+      .from("parts")
+      .select("id, category")
+      .ilike("part_code", cleanSku)
+      .maybeSingle();
+
+    if (existing?.id) {
+      const upd: Record<string, any> = {
+        name: payload.name,
+      };
+      if (payload.category && (payload.category !== "Other" || !existing.category)) {
+        upd.category = payload.category;
+      }
+      if (payload.stock_qty !== undefined) upd.stock_qty = Math.max(0, payload.stock_qty);
+      if (payload.unit_cost !== undefined) upd.unit_cost = Math.max(0, payload.unit_cost);
+      if (payload.min_stock !== undefined) upd.min_stock = Math.max(0, payload.min_stock);
+      if (payload.compatible_models !== undefined) upd.compatible_models = payload.compatible_models;
+      await supabase.from("parts").update(upd).eq("id", existing.id);
+    } else {
+      await supabase.from("parts").insert({
+        part_code: cleanSku,
+        name: payload.name,
+        category: payload.category || "Other",
+        stock_qty: Math.max(0, payload.stock_qty ?? 0),
+        unit_cost: Math.max(0, payload.unit_cost ?? 0),
+        min_stock: Math.max(0, payload.min_stock ?? 2),
+        compatible_models: payload.compatible_models || "",
+      });
+    }
+  } catch {
+    // Non-fatal if parts table / RLS restricts direct write
+  }
 }
 
 /**
@@ -38,7 +93,7 @@ export async function getSpareParts(search = ""): Promise<Part[]> {
   }
   const { data, error } = await query;
   if (error) throw error;
-  return (data || []).map((p: any) => {
+  const spList: Part[] = (data || []).map((p: any) => {
     const cost = Number(p.purchase_price ?? p.unit_cost ?? 0);
     const stock = Number(p.current_stock ?? p.quantity ?? 0);
     const minStock = Number(p.minimum_stock ?? p.reorder_level ?? 5);
@@ -61,6 +116,66 @@ export async function getSpareParts(search = ""): Promise<Part[]> {
       created_at: p.created_at,
     };
   });
+
+  // Also merge any parts from public.parts that aren't in spare_parts yet
+  try {
+    const { data: m14Parts } = await supabase
+      .from("parts")
+      .select("*")
+      .order("name", { ascending: true });
+    if (m14Parts && m14Parts.length > 0) {
+      const spBySku = new Map<string, Part>(
+        spList.map((s) => [String(s.sku || "").trim().toUpperCase(), s])
+      );
+      const qLower = search.trim().toLowerCase();
+      for (const mp of m14Parts) {
+        const sku = String(mp.part_code || mp.id).trim().toUpperCase();
+        const existingSp = spBySku.get(sku);
+        if (existingSp) {
+          const mpCat = String(mp.category || "").trim();
+          const curCat = String(existingSp.category || "").trim();
+          if (mpCat && mpCat.toLowerCase() !== "other" && (!curCat || curCat.toLowerCase() === "other" || curCat.toLowerCase() === "general")) {
+            existingSp.category = mpCat;
+          }
+          const mpModels = String(mp.compatible_models || "").trim();
+          const curModels = String(existingSp.compatible_models || "").trim();
+          if (mpModels && (!curModels || curModels.toLowerCase() === "universal" || curModels.toLowerCase() === "general")) {
+            existingSp.compatible_models = mpModels;
+          }
+          if (mp.min_stock !== undefined && mp.min_stock !== null) {
+            existingSp.reorder_level = Number(mp.min_stock);
+          }
+          continue;
+        }
+        if (qLower) {
+          const hay = `${mp.name || ""} ${sku} ${mp.compatible_models || ""}`.toLowerCase();
+          if (!hay.includes(qLower)) continue;
+        }
+        const cost = Number(mp.unit_cost ?? 0);
+        const stock = Number(mp.stock_qty ?? 0);
+        spList.push({
+          id: mp.id,
+          sku,
+          part_name: mp.name,
+          name: mp.name,
+          category: inferPartCategory(mp.name, sku, mp.category),
+          current_stock: stock,
+          quantity: stock,
+          reorder_level: Number(mp.min_stock ?? 2),
+          unit_cost: cost,
+          purchase_price: cost,
+          selling_price: 0,
+          is_active: true,
+          compatible_models: mp.compatible_models || "",
+          created_at: mp.created_at,
+        });
+      }
+    }
+  } catch {
+    // parts table optional
+  }
+
+  return spList;
 }
 
 /**
@@ -172,6 +287,16 @@ export async function createSparePart(part: Partial<Part> & { sku: string }): Pr
     } catch {}
   }
 
+  await syncSparePartToM14Parts({
+    sku: data.sku || part.sku,
+    name: data.part_name || data.name || part.sku,
+    category: data.category || category,
+    stock_qty: stock,
+    unit_cost: cost,
+    min_stock: reorder,
+    compatible_models: data.compatible_models || "",
+  });
+
   return {
     ...data,
     name: data.part_name || data.name,
@@ -218,6 +343,16 @@ export async function updateSparePart(id: string, updates: Partial<Part>): Promi
     if (error) throw error;
     data = updated;
   }
+
+  await syncSparePartToM14Parts({
+    sku: data.sku,
+    name: data.part_name || data.name || data.sku,
+    category: updates.category ?? data.category ?? "Other",
+    stock_qty: data.current_stock,
+    unit_cost: Number(data.purchase_price ?? 0),
+    min_stock: Number(data.minimum_stock ?? 5),
+    compatible_models: data.compatible_models || "",
+  });
 
   return {
     ...data,
@@ -322,6 +457,35 @@ export async function getInventoryBatches(sparePartId?: string): Promise<Invento
     console.warn("Non-fatal: could not fetch inventory_batches from DB (RLS/network), using local storage:", err);
   }
 
+  // Also include central supplier part_batches when not filtering strictly by spare_part_id
+  if (!sparePartId) {
+    try {
+      const { data: pbRows } = await supabase
+        .from("part_batches")
+        .select("id, part_id, batch_code, barcode_code, qty_received, qty_remaining, unit_price, created_at, parts(part_code, name)")
+        .order("created_at", { ascending: false })
+        .limit(200);
+      if (pbRows) {
+        const mappedPb: InventoryBatch[] = pbRows.map((pb: any) => {
+          const pInfo = Array.isArray(pb.parts) ? pb.parts[0] : pb.parts;
+          return {
+            id: `pb_${pb.id}`,
+            spare_part_id: pb.part_id,
+            received_quantity: Number(pb.qty_received || 0),
+            remaining_quantity: Number(pb.qty_remaining || 0),
+            unit_cost: Number(pb.unit_price || 0),
+            received_at: pb.created_at,
+            part_name: pInfo?.name || "Part",
+            sku: pb.barcode_code ? `${pInfo?.part_code || ""} · ${pb.barcode_code}` : pInfo?.part_code || pb.batch_code,
+          };
+        });
+        dbBatches = [...dbBatches, ...mappedPb];
+      }
+    } catch {
+      // part_batches may not exist yet
+    }
+  }
+
   // Merge DB and local batches, deduplicating by id
   const seenIds = new Set(dbBatches.map((b) => b.id));
   const filteredLocal = (sparePartId ? localBatches.filter((b) => b.spare_part_id === sparePartId) : localBatches)
@@ -396,6 +560,43 @@ export async function getStockLedger(sparePartId?: string): Promise<StockLedgerE
     }
   } catch (err) {
     console.warn("Non-fatal: could not fetch stock_ledger from DB, using local storage:", err);
+  }
+
+  // Also include central inventory_transactions (Purchases, RT, Stock Rules)
+  if (!sparePartId) {
+    try {
+      const { data: txRows } = await supabase
+        .from("inventory_transactions")
+        .select("id, part_id, action_type, quantity, delta, reason, job_id, purchase_id, created_at, parts(part_code, name, unit_cost)")
+        .order("created_at", { ascending: false })
+        .limit(200);
+      if (txRows) {
+        const mappedTx: StockLedgerEntry[] = txRows.map((tx: any) => {
+          const pInfo = Array.isArray(tx.parts) ? tx.parts[0] : tx.parts;
+          const unitC = Number(pInfo?.unit_cost || 0);
+          return {
+            id: `tx_${tx.id}`,
+            spare_part_id: tx.part_id,
+            part_id: tx.part_id,
+            movement_type: tx.action_type as StockMovementType,
+            quantity: Number(tx.quantity || 0),
+            quantity_delta: Number(tx.delta ?? 0),
+            unit_cost: unitC,
+            total_cost: Math.abs(Number(tx.quantity || 0)) * unitC,
+            job_card_id: tx.job_id,
+            reference_type: tx.reason || tx.action_type,
+            reference_id: tx.purchase_id || tx.job_id || tx.id,
+            created_by: null,
+            created_at: tx.created_at,
+            part_name: pInfo?.name || "Part",
+            sku: pInfo?.part_code || "",
+          };
+        });
+        dbEntries = [...dbEntries, ...mappedTx];
+      }
+    } catch {
+      // inventory_transactions optional
+    }
   }
 
   const seenIds = new Set(dbEntries.map((l) => l.id));
@@ -548,6 +749,14 @@ export async function receiveSparePartFifo(
     localStorage.setItem(key, JSON.stringify(list));
   } catch {}
 
+  await syncSparePartToM14Parts({
+    sku: part?.sku || sparePartId,
+    name: part?.part_name || part?.name || part?.sku || "Part",
+    category: part?.category || "Other",
+    stock_qty: newStock,
+    unit_cost: unitCost,
+  });
+
   return {
     success: true,
     batch_id: batchId,
@@ -564,7 +773,17 @@ export async function receiveSparePartFifo(
 export async function issueSparePartFifo(
   sparePartId: string,
   quantity: number,
-  jobCardId: string
+  jobCardId: string,
+  partHint?: {
+    sku?: string;
+    name?: string;
+    part_name?: string;
+    category?: string;
+    quantity?: number;
+    current_stock?: number;
+    unit_cost?: number;
+    purchase_price?: number;
+  }
 ): Promise<any> {
   if (!supabase) throw new Error("Supabase is not configured.");
   if (quantity <= 0) throw new Error("Quantity to issue must be greater than zero.");
@@ -578,6 +797,36 @@ export async function issueSparePartFifo(
       p_job_card_id: jobCardId,
     });
     if (!error && data) {
+      // Ensure stock_ledger has an 'issue' record for this jobCardId so getJobIssuedParts always finds it
+      try {
+        const { data: existingLedg } = await supabase
+          .from("stock_ledger")
+          .select("id")
+          .eq("job_card_id", jobCardId)
+          .eq("spare_part_id", sparePartId)
+          .eq("movement_type", "issue")
+          .limit(1);
+        if (!existingLedg || existingLedg.length === 0) {
+          const authUser = (await supabase.auth.getUser()).data.user;
+          const unitCost =
+            Number(data?.total_fifo_cost || 0) / (quantity || 1) ||
+            Number(partHint?.unit_cost ?? partHint?.purchase_price ?? 0);
+          const { error: rpcLedgErr } = await supabase.from("stock_ledger").insert({
+            spare_part_id: sparePartId,
+            movement_type: "issue",
+            quantity: Math.abs(quantity),
+            unit_cost: unitCost,
+            job_card_id: jobCardId,
+            reference_note: `FIFO RPC issue to Job Card`,
+            performed_by: authUser?.id || null,
+          });
+          if (rpcLedgErr) {
+            console.warn("RPC post-check stock_ledger insert failed:", rpcLedgErr.message);
+          }
+        }
+      } catch (e) {
+        console.warn("RPC post-check stock_ledger error:", e);
+      }
       return data;
     }
     if (error) {
@@ -588,14 +837,80 @@ export async function issueSparePartFifo(
   }
 
   // 2. Direct Resilient FIFO Stock Deduction & Cost Allocation
-  // Verify spare part exists and check stock
-  const { data: part, error: pErr } = await supabase
+  // Verify spare part exists (check spare_parts first, then fallback to parts table by id/sku)
+  let { data: part, error: pErr } = await supabase
     .from("spare_parts")
     .select("*")
     .eq("id", sparePartId)
-    .single();
+    .maybeSingle();
 
-  if (pErr || !part) throw new Error("Spare part SKU not found in catalogue.");
+  if (!part) {
+    const { data: m14Part } = await supabase
+      .from("parts")
+      .select("*")
+      .eq("id", sparePartId)
+      .maybeSingle();
+
+    if (m14Part?.sku) {
+      const { data: bySku } = await supabase
+        .from("spare_parts")
+        .select("*")
+        .eq("sku", m14Part.sku)
+        .maybeSingle();
+
+      if (bySku) {
+        part = bySku;
+      } else {
+        const { data: created, error: createErr } = await supabase
+          .from("spare_parts")
+          .insert({
+            sku: m14Part.sku,
+            part_name: m14Part.name || m14Part.sku,
+            category: m14Part.category || null,
+            compatible_models: m14Part.compatible_models || "",
+            current_stock: Number(m14Part.stock_qty ?? 0),
+            purchase_price: Number(m14Part.unit_cost ?? 0),
+          })
+          .select("*")
+          .single();
+        if (!createErr && created) {
+          part = created;
+        }
+      }
+    }
+  }
+
+  if (!part && partHint?.sku) {
+    const { data: byHintSku } = await supabase
+      .from("spare_parts")
+      .select("*")
+      .eq("sku", partHint.sku)
+      .maybeSingle();
+
+    if (byHintSku) {
+      part = byHintSku;
+    } else {
+      const { data: createdFromHint, error: hintErr } = await supabase
+        .from("spare_parts")
+        .insert({
+          sku: partHint.sku,
+          part_name: partHint.part_name || partHint.name || partHint.sku,
+          current_stock: Number(partHint.current_stock ?? partHint.quantity ?? 0),
+          purchase_price: Number(partHint.purchase_price ?? partHint.unit_cost ?? 0),
+        })
+        .select("*")
+        .single();
+      if (hintErr) {
+        throw new Error(`Could not register spare part (${partHint.sku}): ${hintErr.message}`);
+      }
+      part = createdFromHint;
+    }
+  }
+
+  if (pErr && !part) throw new Error(`Spare part SKU not found in catalogue: ${pErr.message}`);
+  if (!part) throw new Error("Spare part SKU not found in catalogue.");
+
+  const resolvedSparePartId = part.id;
 
   const currentStock = Number(part.current_stock ?? part.quantity ?? 0);
   if (currentStock < quantity) {
@@ -628,9 +943,10 @@ export async function issueSparePartFifo(
       const batchCost = deductFromBatch * Number(batch.unit_cost || 0);
       totalFifoCost += batchCost;
 
+      let ledgInserted = false;
       try {
-        await supabase.from("stock_ledger").insert({
-          spare_part_id: sparePartId,
+        const { error: ledgBatchErr } = await supabase.from("stock_ledger").insert({
+          spare_part_id: resolvedSparePartId,
           movement_type: "issue",
           quantity: Math.abs(deductFromBatch),
           unit_cost: Number(batch.unit_cost || 0),
@@ -638,8 +954,38 @@ export async function issueSparePartFifo(
           reference_note: `FIFO batch issue to Job Card`,
           performed_by: authUser?.id || null,
         });
+        if (ledgBatchErr) {
+          console.warn("Could not insert batch ledger to Supabase:", ledgBatchErr.message);
+        } else {
+          ledgInserted = true;
+        }
       } catch (ledgBatchErr) {
         console.warn("Could not insert batch ledger to Supabase:", ledgBatchErr);
+      }
+      if (!ledgInserted) {
+        try {
+          const storageKey = `phonehub_parts_issued_${jobCardId}`;
+          const raw = localStorage.getItem(storageKey);
+          const currentList = raw ? JSON.parse(raw) : [];
+          currentList.unshift({
+            id: `issue_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            spare_part_id: resolvedSparePartId,
+            part_id: resolvedSparePartId,
+            movement_type: "issue",
+            quantity: deductFromBatch,
+            quantity_delta: -deductFromBatch,
+            unit_cost: Number(batch.unit_cost || 0),
+            total_cost: batchCost,
+            job_card_id: jobCardId,
+            reference_type: "job_card",
+            reference_id: jobCardId,
+            created_by: authUser?.id || null,
+            created_at: new Date().toISOString(),
+            part_name: part.part_name || part.name || part.sku,
+            sku: part.sku,
+          });
+          localStorage.setItem(storageKey, JSON.stringify(currentList));
+        } catch {}
       }
 
       remainingNeeded -= deductFromBatch;
@@ -651,9 +997,10 @@ export async function issueSparePartFifo(
     const fallbackUnitCost = Number(part.purchase_price ?? part.unit_cost ?? 0);
     totalFifoCost += remainingNeeded * fallbackUnitCost;
 
+    let directLedgInserted = false;
     try {
-      await supabase.from("stock_ledger").insert({
-        spare_part_id: sparePartId,
+      const { error: ledgDirectErr } = await supabase.from("stock_ledger").insert({
+        spare_part_id: resolvedSparePartId,
         movement_type: "issue",
         quantity: Math.abs(remainingNeeded),
         unit_cost: fallbackUnitCost,
@@ -661,8 +1008,38 @@ export async function issueSparePartFifo(
         reference_note: `Direct catalogue stock issue to Job Card`,
         performed_by: authUser?.id || null,
       });
+      if (ledgDirectErr) {
+        console.warn("Could not insert direct ledger to Supabase:", ledgDirectErr.message);
+      } else {
+        directLedgInserted = true;
+      }
     } catch (ledgDirectErr) {
       console.warn("Could not insert direct ledger to Supabase:", ledgDirectErr);
+    }
+    if (!directLedgInserted) {
+      try {
+        const storageKey = `phonehub_parts_issued_${jobCardId}`;
+        const raw = localStorage.getItem(storageKey);
+        const currentList = raw ? JSON.parse(raw) : [];
+        currentList.unshift({
+          id: `issue_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          spare_part_id: resolvedSparePartId,
+          part_id: resolvedSparePartId,
+          movement_type: "issue",
+          quantity: remainingNeeded,
+          quantity_delta: -remainingNeeded,
+          unit_cost: fallbackUnitCost,
+          total_cost: remainingNeeded * fallbackUnitCost,
+          job_card_id: jobCardId,
+          reference_type: "job_card",
+          reference_id: jobCardId,
+          created_by: authUser?.id || null,
+          created_at: new Date().toISOString(),
+          part_name: part.part_name || part.name || part.sku,
+          sku: part.sku,
+        });
+        localStorage.setItem(storageKey, JSON.stringify(currentList));
+      } catch {}
     }
   }
 
@@ -671,11 +1048,19 @@ export async function issueSparePartFifo(
   const { error: updErr } = await supabase
     .from("spare_parts")
     .update({ current_stock: newStock })
-    .eq("id", sparePartId);
+    .eq("id", resolvedSparePartId);
 
   if (updErr) {
     throw new Error(`Failed to deduct stock from catalogue: ${updErr.message}`);
   }
+
+  await syncSparePartToM14Parts({
+    sku: part.sku,
+    name: part.part_name || part.name || part.sku,
+    category: part.category || "Other",
+    stock_qty: newStock,
+    unit_cost: Number(part.purchase_price ?? part.unit_cost ?? 0),
+  });
 
   // Look up job card to link device timeline & cost entries
   try {
@@ -760,7 +1145,7 @@ export async function recordStockAdjustment(
   // Verify part exists and fetch current stock
   const { data: part, error: pErr } = await supabase
     .from("spare_parts")
-    .select("current_stock")
+    .select("sku, part_name, category, current_stock, purchase_price")
     .eq("id", sparePartId)
     .single();
 
@@ -779,6 +1164,14 @@ export async function recordStockAdjustment(
     .eq("id", sparePartId);
 
   if (updErr) throw updErr;
+
+  await syncSparePartToM14Parts({
+    sku: part.sku,
+    name: part.part_name || part.sku,
+    category: part.category || "Other",
+    stock_qty: newQty,
+    unit_cost: Number(part.purchase_price || 0),
+  });
 
   // 2. Insert into stock_ledger (with resilient local storage fallback)
   try {
@@ -822,4 +1215,55 @@ export async function recordStockAdjustment(
 export async function getLowStockParts(): Promise<Part[]> {
   const parts = await getSpareParts();
   return parts.filter((p) => p.quantity <= p.reorder_level);
+}
+
+/**
+ * Remove an issued spare part from a repair job and restore its stock quantity.
+ */
+export async function removeIssuedSparePart(entry: {
+  id: string;
+  spare_part_id?: string | null;
+  batch_id?: string | null;
+  quantity: number;
+}): Promise<void> {
+  if (!supabase) throw new Error("Supabase is not configured.");
+  const qty = Math.abs(Number(entry.quantity || 0));
+
+  const { data: deletedRows, error: delErr } = await supabase
+    .from("stock_ledger")
+    .delete()
+    .eq("id", entry.id)
+    .select("id");
+  if (delErr) throw delErr;
+  if (!deletedRows || deletedRows.length === 0) {
+    throw new Error("Permission denied: unable to remove spare part from stock ledger.");
+  }
+
+  if (entry.batch_id && qty > 0) {
+    const { data: batch } = await supabase
+      .from("inventory_batches")
+      .select("remaining_quantity")
+      .eq("id", entry.batch_id)
+      .maybeSingle();
+    if (batch) {
+      await supabase
+        .from("inventory_batches")
+        .update({ remaining_quantity: Number(batch.remaining_quantity || 0) + qty })
+        .eq("id", entry.batch_id);
+    }
+  }
+
+  if (entry.spare_part_id && qty > 0) {
+    const { data: part } = await supabase
+      .from("spare_parts")
+      .select("quantity")
+      .eq("id", entry.spare_part_id)
+      .maybeSingle();
+    if (part) {
+      await supabase
+        .from("spare_parts")
+        .update({ quantity: Number(part.quantity || 0) + qty })
+        .eq("id", entry.spare_part_id);
+    }
+  }
 }

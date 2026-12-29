@@ -4,16 +4,17 @@ import Layout from "./components/Layout";
 import Dashboard from "./pages/Dashboard";
 import DevicesPage from "./pages/DevicesPage";
 import ShipmentsPage from "./pages/ShipmentsPage";
-import InspectionPage from "./pages/InspectionPage";
 import JobCardsPage from "./pages/JobCardsPage";
 import SparePartsPage from "./pages/SparePartsPage";
-import ProcurementPage from "./pages/ProcurementPage";
 import QualityControlPage from "./pages/QualityControlPage";
-import AccessoriesPage from "./pages/AccessoriesPage";
 import ReportsPage from "./pages/ReportsPage";
 import StaffPage from "./pages/StaffPage";
 import GoodsReceiptFifoTest from "./pages/GoodsReceiptFifoTest";
+import CustomerPhonesPage from "./pages/CustomerPhonesPage";
+import SuppliersPurchasesPage from "./pages/SuppliersPurchasesPage";
+import HandoversPage from "./pages/HandoversPage";
 import LoginPage from "./pages/LoginPage";
+import MobileBackGuard from "./components/MobileBackGuard";
 import { isSupabaseConfigured } from "./lib/supabase";
 import { useAuth } from "./lib/auth";
 
@@ -42,6 +43,7 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 export default function App() {
   return (
     <>
+      <MobileBackGuard />
       <Routes>
         {/* Dedicated Standalone Full-Screen Login Routes */}
         <Route path="/login" element={<LoginPage />} />
@@ -58,14 +60,20 @@ export default function App() {
           {/* Main Operational Dashboard */}
           <Route index element={<Dashboard />} />
 
-          {/* 1. Devices & 360° Lifecycle */}
+          {/* 1. Devices & 360° Lifecycle (includes Barcode Sticker Print) */}
           <Route path="devices" element={<DevicesPage />} />
+
+          {/* Legacy /labels route redirects into Phone & Warehouse */}
+          <Route path="labels" element={<Navigate to="/devices" replace />} />
+
+          {/* 1b. Customer Phones (Module M11) */}
+          <Route path="customers" element={<CustomerPhonesPage />} />
 
           {/* 2. Shipments & Consignment Lots */}
           <Route path="shipments" element={<ShipmentsPage />} />
 
-          {/* 3. Hardware Intake Inspections */}
-          <Route path="inspections" element={<InspectionPage />} />
+          {/* 3. Intake Inspections merged into QC 1 (After Load) */}
+          <Route path="inspections" element={<Navigate to="/qc?stage=qc1" replace />} />
 
           {/* 4. Repair Job Cards & Work Allocation */}
           <Route path="jobs" element={<JobCardsPage />} />
@@ -73,14 +81,14 @@ export default function App() {
           {/* 5. Spare Parts Catalogue & FIFO Stock */}
           <Route path="parts" element={<SparePartsPage />} />
 
-          {/* 5b. Accessories Inventory */}
-          <Route path="accessories" element={<AccessoriesPage />} />
-
-          {/* 6. Procurement, Suppliers & Purchase Orders */}
-          <Route path="procurement" element={<ProcurementPage />} />
+          {/* 6b. Suppliers & Purchases (Module M14) */}
+          <Route path="suppliers" element={<SuppliersPurchasesPage />} />
 
           {/* 7. Quality Control & Release Gate */}
           <Route path="qc" element={<QualityControlPage />} />
+
+          {/* 7b. Handover & OTP (Module M7) */}
+          <Route path="handovers" element={<HandoversPage />} />
 
           {/* 8. Operations & Valuation Reports */}
           <Route path="reports" element={<ReportsPage />} />

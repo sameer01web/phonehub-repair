@@ -15,7 +15,6 @@ import {
   Plus,
   CheckSquare,
   PackageCheck,
-  Headphones,
   Truck,
   Package,
   Calendar,
@@ -31,18 +30,14 @@ import {
 } from "lucide-react";
 import { getJobCards, getInspections, getQcChecks, getDevices, getStaffProfiles } from "../lib/repairs";
 import { getSpareParts, getInventoryBatches } from "../lib/inventory";
-import { getAccessories } from "../lib/accessories";
-import { getPurchaseOrders, getGoodsReceipts } from "../lib/procurement";
+import { fetchSupplierReturns } from "../lib/supplierFlow";
 import type {
   Job,
   Inspection,
   QcCheck,
   Part,
   InventoryBatch,
-  PurchaseOrder,
-  GoodsReceipt,
   Device,
-  Accessory,
   Profile,
 } from "../lib/types";
 
@@ -56,18 +51,220 @@ interface StatItem {
   link: string;
 }
 
+interface ResolvedTechnician {
+  key: string;
+  fullName: string;
+  shortName: string;
+  initials: string;
+  taskCount: number;
+}
+
+/**
+ * Formats a clean display name, short name, and initials for a technician profile or fallback string.
+ */
+function formatTechnicianLabel(rawName: string): { fullName: string; shortName: string; initials: string } {
+  const clean = rawName.replace(/\(.*?\)/g, "").trim();
+  const words = clean.split(/\s+/).filter(Boolean);
+
+  if (words.length === 0) {
+    return { fullName: "Technician", shortName: "Technician", initials: "TC" };
+  }
+
+  const cap = (w: string) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
+  const fullName = words.map(cap).join(" ");
+
+  if (words.length === 1) {
+    return {
+      fullName,
+      shortName: cap(words[0]),
+      initials: words[0].slice(0, 2).toUpperCase(),
+    };
+  }
+
+  const first = cap(words[0]);
+  const lastInitial = words[words.length - 1].charAt(0).toUpperCase();
+  return {
+    fullName,
+    shortName: `${first} ${lastInitial}.`,
+    initials: `${words[0].charAt(0)}${words[words.length - 1].charAt(0)}`.toUpperCase(),
+  };
+}
+
+/**
+ * Resolves and deduplicates assigned technicians for a job using staff profiles,
+ * falling back to nested assignment fields when present.
+ */
+function resolveJobTechnicians(job: Job, staffById: Map<string, Profile>): ResolvedTechnician[] {
+  const seen = new Map<string, ResolvedTechnician>();
+
+  for (const a of job.assignments || []) {
+    const staff = a.technician_id ? staffById.get(a.technician_id) : undefined;
+    const rawName = staff?.full_name || a.technician?.full_name || a.technician_name || "";
+    const formatted = formatTechnicianLabel(rawName);
+    const key = a.technician_id || formatted.fullName.toLowerCase();
+
+    const existing = seen.get(key);
+    if (existing) {
+      existing.taskCount += 1;
+    } else {
+      seen.set(key, {
+        key,
+        ...formatted,
+        taskCount: 1,
+      });
+    }
+  }
+
+  return Array.from(seen.values());
+}
+
+/**
+ * Compact Assigned Tech cell: shows full name for a single technician and
+ * a compact primary name + "+N" pill when multiple technicians are assigned.
+ */
+function AssignedTechCell({ job, staffById }: { job: Job; staffById: Map<string, Profile> }) {
+  const techs = resolveJobTechnicians(job, staffById);
+
+  if (techs.length === 0) {
+    return (
+      <span style={{ fontSize: "11px", color: "#94a3b8", fontStyle: "italic", whiteSpace: "nowrap" }}>
+        Unassigned
+      </span>
+    );
+  }
+
+  const primary = techs[0];
+  const extraCount = techs.length - 1;
+  const tooltip =
+    extraCount > 0
+      ? `Assigned Technicians (${techs.length}): ${techs
+          .map((t) => (t.taskCount > 1 ? `${t.fullName} (${t.taskCount} tasks)` : t.fullName))
+          .join(", ")}`
+      : primary.taskCount > 1
+      ? `${primary.fullName} (${primary.taskCount} tasks)`
+      : primary.fullName;
+
+  return (
+    <div
+      title={tooltip}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: "6px",
+        maxWidth: "100%",
+        whiteSpace: "nowrap",
+      }}
+    >
+      <span
+        style={{
+          width: "20px",
+          height: "20px",
+          borderRadius: "50%",
+          background: "#e0f2fe",
+          color: "#0369a1",
+          border: "1px solid #bae6fd",
+          fontSize: "9.5px",
+          fontWeight: 700,
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          flexShrink: 0,
+        }}
+      >
+        {primary.initials}
+      </span>
+
+      <span
+        style={{
+          fontSize: "11.5px",
+          fontWeight: 600,
+          color: "#334155",
+          maxWidth: extraCount > 0 ? "96px" : "136px",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {extraCount > 0 ? primary.shortName : primary.fullName}
+      </span>
+
+      {extraCount > 0 && (
+        <span
+          style={{
+            fontSize: "10px",
+            fontWeight: 700,
+            color: "#6d28d9",
+            background: "#ede9fe",
+            border: "1px solid #ddd6fe",
+            borderRadius: "999px",
+            padding: "1px 6px",
+            lineHeight: 1.35,
+            flexShrink: 0,
+          }}
+        >
+          +{extraCount}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function getJobDeviceDisplay(job: Job) {
+  const cust = job.customer_job;
+  if (cust || job.is_customer_job || !job.device_id) {
+    const brand = cust?.brand || "";
+    const model = cust?.model_name || "";
+    const title = [brand, model].filter(Boolean).join(" ") || "Customer Handset";
+    return {
+      isCustomer: true,
+      jobCode: cust?.job_code || "",
+      customerName: cust?.customer_name || "",
+      title,
+      imei: cust?.imei1 || cust?.serial_number || "N/A",
+    };
+  }
+  const dev = job.device;
+  const brand = dev?.brand || "";
+  const model = dev?.model || "";
+  const title = [brand, model].filter(Boolean).join(" ") || "Unknown Device";
+  return {
+    isCustomer: false,
+    jobCode: "",
+    customerName: "",
+    title,
+    imei: dev?.imei || dev?.imei1 || "N/A",
+  };
+}
+
+function matchesJobSearch(j: Job, q: string) {
+  const meta = getJobDeviceDisplay(j);
+  return (
+    String(j.job_number || "").toLowerCase().includes(q) ||
+    j.title?.toLowerCase().includes(q) ||
+    j.complaint?.toLowerCase().includes(q) ||
+    j.diagnosis?.toLowerCase().includes(q) ||
+    meta.title.toLowerCase().includes(q) ||
+    meta.imei.toLowerCase().includes(q) ||
+    meta.jobCode.toLowerCase().includes(q) ||
+    meta.customerName.toLowerCase().includes(q)
+  );
+}
+
 export default function Dashboard() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [devices, setDevices] = useState<Device[]>([]);
-  const [accessories, setAccessories] = useState<Accessory[]>([]);
   const [inspections, setInspections] = useState<Inspection[]>([]);
   const [qcChecks, setQcChecks] = useState<QcCheck[]>([]);
   const [parts, setParts] = useState<Part[]>([]);
   const [batches, setBatches] = useState<InventoryBatch[]>([]);
-  const [orders, setOrders] = useState<PurchaseOrder[]>([]);
-  const [receipts, setReceipts] = useState<GoodsReceipt[]>([]);
   const [staffList, setStaffList] = useState<Profile[]>([]);
   const [loading, setLoading] = useState(true);
+
+  const staffById = useMemo(() => {
+    const map = new Map<string, Profile>();
+    staffList.forEach((s) => map.set(s.id, s));
+    return map;
+  }, [staffList]);
 
   // Active Card Drilldown & Filter State
   const [activeFilterId, setActiveFilterId] = useState<string | null>(null);
@@ -88,35 +285,39 @@ export default function Dashboard() {
   }
 
   // Date Filter State
-  const [dateFilter, setDateFilter] = useState<"all" | "today" | "week" | "month">("all");
+  const [dateFilter, setDateFilter] = useState<"all" | "today" | "week" | "month" | "custom">("all");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
+  const [openRtCount, setOpenRtCount] = useState(0);
+  const [openRtQty, setOpenRtQty] = useState(0);
+  const [openRtRows, setOpenRtRows] = useState<any[]>([]);
 
   useEffect(() => {
     async function loadStats() {
       setLoading(true);
       try {
-        const [jobList, devList, accList, inspList, qcList, partList, batchList, poList, grnList, stList] =
+        const [jobList, devList, inspList, qcList, partList, batchList, stList, rtRes] =
           await Promise.all([
             getJobCards().catch(() => []),
             getDevices().catch(() => []),
-            getAccessories().catch(() => []),
             getInspections().catch(() => []),
             getQcChecks().catch(() => []),
             getSpareParts().catch(() => []),
             getInventoryBatches().catch(() => []),
-            getPurchaseOrders().catch(() => []),
-            getGoodsReceipts().catch(() => []),
             getStaffProfiles().catch(() => []),
+            fetchSupplierReturns().catch(() => ({ rows: [], ready: false })),
           ]);
         setJobs(jobList);
         setDevices(devList);
-        setAccessories(accList);
         setInspections(inspList);
         setQcChecks(qcList);
         setParts(partList);
         setBatches(batchList);
-        setOrders(poList);
-        setReceipts(grnList);
         setStaffList(stList);
+        const openRts = (rtRes.rows || []).filter((r: any) => r.status !== "closed");
+        setOpenRtRows(openRts);
+        setOpenRtCount(openRts.length);
+        setOpenRtQty(openRts.reduce((s: number, r: any) => s + Number(r.quantity || 0), 0));
       } finally {
         setLoading(false);
       }
@@ -141,18 +342,32 @@ export default function Dashboard() {
       if (dateFilter === "month") {
         return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
       }
+      if (dateFilter === "custom") {
+        if (customStart && d < new Date(customStart)) return false;
+        if (customEnd) {
+          const end = new Date(customEnd);
+          end.setHours(23, 59, 59, 999);
+          if (d > end) return false;
+        }
+        return true;
+      }
       return true;
     });
-  }, [jobs, dateFilter]);
+  }, [jobs, dateFilter, customStart, customEnd]);
 
-  const filteredDevices = useMemo(() => {
-    if (dateFilter === "all") return devices;
+  // Phones handed over from Owner to Workshop Manager (`custody_location === 'workshop'`)
+  const handedToManagerDevices = useMemo(() => {
+    const workshopDevices = devices.filter(
+      (d) => (d.custody_location || "owner_main") === "workshop"
+    );
+    if (dateFilter === "all") return workshopDevices;
     const now = new Date();
     const todayStr = now.toDateString();
 
-    return devices.filter((d) => {
-      if (!d.created_at) return true;
-      const date = new Date(d.created_at);
+    return workshopDevices.filter((d) => {
+      const ts = d.last_handover_at || d.created_at;
+      if (!ts) return true;
+      const date = new Date(ts);
       if (dateFilter === "today") return date.toDateString() === todayStr;
       if (dateFilter === "week") {
         const diffDays = (now.getTime() - date.getTime()) / (1000 * 3600 * 24);
@@ -161,16 +376,34 @@ export default function Dashboard() {
       if (dateFilter === "month") {
         return date.getMonth() === now.getMonth() && date.getFullYear() === now.getFullYear();
       }
+      if (dateFilter === "custom") {
+        if (customStart && date < new Date(customStart)) return false;
+        if (customEnd) {
+          const end = new Date(customEnd);
+          end.setHours(23, 59, 59, 999);
+          if (date > end) return false;
+        }
+        return true;
+      }
       return true;
     });
-  }, [devices, dateFilter]);
+  }, [devices, dateFilter, customStart, customEnd]);
 
   // Real-time Database Counts (All 11 exact required statistics):
-  // 1. Total phones in inventory
-  const totalPhonesInInventory = devices.length;
+  // 1. Owner Main Warehouse Stock (excludes phones handed to Workshop Manager, returned/ready_for_sale, sold, or scrapped)
+  const ownerMainStockDevices = useMemo(
+    () =>
+      devices.filter(
+        (d) =>
+          (d.custody_location || "owner_main") === "owner_main" &&
+          !["ready_for_sale", "sold", "scrapped"].includes(String(d.status || "").toLowerCase())
+      ),
+    [devices]
+  );
+  const totalPhonesInInventory = ownerMainStockDevices.length;
 
-  // 2. Total phones received
-  const totalPhonesReceived = filteredDevices.length;
+  // 2. Handed to Manager (Owner -> Workshop Manager custody)
+  const totalHandedToManager = handedToManagerDevices.length;
 
   // 3. Pending repairs (received / open / inspection awaiting assignment or parts)
   const pendingRepairs = filteredJobs.filter(
@@ -196,29 +429,23 @@ export default function Dashboard() {
   // 7. Completed repairs
   const completedRepairs = filteredJobs.filter((j) => j.status === "completed").length;
 
-  // 8. Delivered phones
+  // 8. Returned to Owner (Ready)
   const deliveredPhones = devices.filter(
-    (d) => d.status === "ready_for_sale" || d.status === "sold"
+    (d) =>
+      (d.custody_location || "owner_main") === "owner_main" &&
+      (d.status === "ready_for_sale" || d.status === "sold")
   ).length;
 
   // 9. Total spare parts stock
   const totalSparePartsStock = parts.reduce((sum, p) => sum + Number(p.quantity || 0), 0);
 
-  // 10. Total accessories stock
-  const totalAccessoriesStock = accessories.reduce((sum, a) => sum + Number(a.current_stock || 0), 0);
-
-  // 11. Low stock alerts (Parts below reorder + Accessories below minimum stock)
+  // 10. Low stock alerts (Parts below reorder)
   const lowStockParts = parts.filter((p) => p.quantity <= p.reorder_level);
-  const lowStockAccessories = accessories.filter((a) => a.current_stock <= a.minimum_stock);
-  const totalLowStockAlerts = lowStockParts.length + lowStockAccessories.length;
+  const totalLowStockAlerts = lowStockParts.length;
 
   // Valuations
   const partsValuation = batches.reduce(
     (sum, b) => sum + Number(b.remaining_quantity || 0) * Number(b.unit_cost || 0),
-    0
-  );
-  const accessoriesValuation = accessories.reduce(
-    (sum, a) => sum + Number(a.current_stock || 0) * Number(a.purchase_price || 0),
     0
   );
 
@@ -233,43 +460,42 @@ export default function Dashboard() {
   ).length;
   const lowCount = filteredJobs.filter((j) => (j.priority || "").toLowerCase() === "low").length;
 
+  const isActiveCustomerPhoneJob = (j: Job) => {
+    if (!(j.is_customer_job || j.customer_job)) return false;
+    const custStatus = String(j.customer_job?.status || "").toLowerCase();
+    const cardStatus = String(j.status || "").toLowerCase();
+    const doneStatuses = new Set(["delivered", "final_handover_done", "handed_over", "cancelled"]);
+    return !doneStatuses.has(custStatus) && !doneStatuses.has(cardStatus);
+  };
+
   // Primary 11 KPIs
   const all11Stats: StatItem[] = [
     {
       id: "phones_inventory",
-      label: "Phones in Inventory",
+      label: "Warehouse Stock",
       value: totalPhonesInInventory,
       icon: Smartphone,
       color: "Blue",
-      subtitle: `${deliveredPhones} handsets ready/delivered`,
+      subtitle: "Active handsets in Owner Main",
       link: "/devices",
     },
     {
-      id: "phones_received",
-      label: "Phones Received",
-      value: totalPhonesReceived,
+      id: "handed_to_manager",
+      label: "Handed to Manager",
+      value: totalHandedToManager,
       icon: PackageCheck,
       color: "Blue",
-      subtitle: `${dateFilter === "all" ? "Total intake" : `Intake (${dateFilter})`}`,
-      link: "/devices",
+      subtitle: `${dateFilter === "all" ? "Owner → Manager custody" : `Handed over (${dateFilter})`}`,
+      link: "/devices?custody=workshop",
     },
     {
-      id: "pending_repairs",
-      label: "Pending Repairs",
-      value: pendingRepairs,
-      icon: Clock,
-      color: "Purple",
-      subtitle: "Awaiting bench assignment",
-      link: "/jobs",
-    },
-    {
-      id: "assigned_repairs",
-      label: "Assigned Repairs",
-      value: assignedRepairs,
-      icon: ClipboardList,
-      color: "Purple",
-      subtitle: "Technicians allocated",
-      link: "/jobs",
+      id: "customer_phones",
+      label: "Customer Phones",
+      value: filteredJobs.filter(isActiveCustomerPhoneJob).length,
+      icon: Users,
+      color: "Blue",
+      subtitle: "Branch customer intake jobs",
+      link: "/customers",
     },
     {
       id: "in_progress_repairs",
@@ -277,7 +503,7 @@ export default function Dashboard() {
       value: inProgressRepairs,
       icon: Wrench,
       color: "Orange",
-      subtitle: "Currently on technician bench",
+      subtitle: "Currently under repair",
       link: "/jobs",
     },
     {
@@ -300,11 +526,11 @@ export default function Dashboard() {
     },
     {
       id: "delivered_phones",
-      label: "Delivered Phones",
+      label: "Returned to Owner (Ready)",
       value: deliveredPhones,
       icon: CheckSquare,
       color: "Green",
-      subtitle: "Handed over / ready",
+      subtitle: "OTP verified & ready",
       link: "/devices",
     },
     {
@@ -313,17 +539,17 @@ export default function Dashboard() {
       value: totalSparePartsStock,
       icon: Wrench,
       color: "Blue",
-      subtitle: `₹${partsValuation.toLocaleString("en-IN")} FIFO valuation`,
+      subtitle: `₹${partsValuation.toLocaleString("en-IN")} stock value`,
       link: "/parts",
     },
     {
-      id: "accessories",
-      label: "Accessories Stock",
-      value: totalAccessoriesStock,
-      icon: Headphones,
-      color: "Purple",
-      subtitle: `₹${accessoriesValuation.toLocaleString("en-IN")} inventory value`,
-      link: "/accessories",
+      id: "open_rts",
+      label: "Open Supplier RTs",
+      value: openRtCount,
+      icon: AlertTriangle,
+      color: openRtCount > 0 ? "Orange" : "Green",
+      subtitle: `${openRtQty} unit(s) in Quarantine / RT`,
+      link: "/suppliers",
     },
     {
       id: "low_stock",
@@ -331,7 +557,7 @@ export default function Dashboard() {
       value: totalLowStockAlerts,
       icon: AlertTriangle,
       color: totalLowStockAlerts > 0 ? "Orange" : "Green",
-      subtitle: `${lowStockParts.length} parts, ${lowStockAccessories.length} acc. low`,
+      subtitle: `${lowStockParts.length} spare parts low`,
       link: "/parts",
     },
   ];
@@ -406,7 +632,7 @@ export default function Dashboard() {
 
     switch (activeFilterId) {
       case "phones_inventory": {
-        let list = devices;
+        let list = ownerMainStockDevices;
         if (q) {
           list = list.filter(
             (d) =>
@@ -419,38 +645,83 @@ export default function Dashboard() {
         }
         return {
           type: "devices" as const,
-          title: "Phones in Inventory",
-          subtitle: "Complete mobile handset inventory currently registered in workshop",
+          title: "Warehouse Stock",
+          subtitle: "Active handsets currently in Owner Main custody",
           icon: Smartphone,
           color: "#0176d3",
           count: list.length,
-          total: devices.length,
+          total: ownerMainStockDevices.length,
           fullLink: "/devices",
-          linkText: "Open in Phone Inventory →",
+          linkText: "Open in Phone & Warehouse →",
           items: list,
         };
       }
-      case "phones_received": {
-        let list = filteredDevices;
+      case "customer_phones": {
+        let list = filteredJobs.filter(isActiveCustomerPhoneJob);
+        if (q) {
+          list = list.filter(
+            (j) =>
+              String(j.job_number || "").toLowerCase().includes(q) ||
+              (j.customer_job?.job_code || "").toLowerCase().includes(q) ||
+              (j.customer_job?.customer_name || "").toLowerCase().includes(q) ||
+              (j.customer_job?.model_name || "").toLowerCase().includes(q) ||
+              (j.customer_job?.imei1 || "").toLowerCase().includes(q)
+          );
+        }
+        return {
+          type: "jobs" as const,
+          title: "Customer Phones",
+          subtitle: "Customer branch intake & repair jobs",
+          icon: Users,
+          color: "#0176d3",
+          count: list.length,
+          total: filteredJobs.filter(isActiveCustomerPhoneJob).length,
+          fullLink: "/customers",
+          linkText: "Open in Customer Phones →",
+          items: list,
+        };
+      }
+      case "handed_to_manager": {
+        let list = handedToManagerDevices;
         if (q) {
           list = list.filter(
             (d) =>
               d.brand?.toLowerCase().includes(q) ||
               d.model?.toLowerCase().includes(q) ||
               (d.imei1 || d.imei || "").toLowerCase().includes(q) ||
+              (d.barcode_code || "").toLowerCase().includes(q) ||
               (d.status || "").toLowerCase().includes(q)
           );
         }
         return {
           type: "devices" as const,
-          title: `Phones Received (${dateFilter === "all" ? "All Time" : dateFilter.toUpperCase()})`,
-          subtitle: "Handsets registered during selected date filter",
+          title: `Handed to Manager (${dateFilter === "all" ? "All Time" : dateFilter.toUpperCase()})`,
+          subtitle: "Shop-owned handsets handed over from Owner to Workshop Manager",
           icon: PackageCheck,
           color: "#0176d3",
           count: list.length,
-          total: filteredDevices.length,
-          fullLink: "/devices?status=received",
-          linkText: "Open in Phone Inventory →",
+          total: handedToManagerDevices.length,
+          fullLink: "/devices?custody=workshop",
+          linkText: "Open in Workshop Inventory →",
+          items: list,
+        };
+      }
+      case "intake_received": {
+        const base = filteredJobs.filter((j) => j.status === "received");
+        let list = base;
+        if (q) {
+          list = list.filter((j) => matchesJobSearch(j, q));
+        }
+        return {
+          type: "jobs" as const,
+          title: "1. Intake / Received",
+          subtitle: "Repair tickets newly received and awaiting assignment",
+          icon: PackageCheck,
+          color: "#94a3b8",
+          count: list.length,
+          total: base.length,
+          fullLink: "/jobs?status=received",
+          linkText: "Open in Repair Job Cards →",
           items: list,
         };
       }
@@ -464,15 +735,7 @@ export default function Dashboard() {
             j.status === "waiting_parts"
         );
         if (q) {
-          list = list.filter(
-            (j) =>
-              String(j.job_number || "").toLowerCase().includes(q) ||
-              j.title?.toLowerCase().includes(q) ||
-              j.complaint?.toLowerCase().includes(q) ||
-              j.diagnosis?.toLowerCase().includes(q) ||
-              j.device?.brand?.toLowerCase().includes(q) ||
-              j.device?.model?.toLowerCase().includes(q)
-          );
+          list = list.filter((j) => matchesJobSearch(j, q));
         }
         return {
           type: "jobs" as const,
@@ -490,14 +753,7 @@ export default function Dashboard() {
       case "assigned_repairs": {
         let list = filteredJobs.filter((j) => j.status === "assigned");
         if (q) {
-          list = list.filter(
-            (j) =>
-              String(j.job_number || "").toLowerCase().includes(q) ||
-              j.title?.toLowerCase().includes(q) ||
-              j.complaint?.toLowerCase().includes(q) ||
-              j.device?.brand?.toLowerCase().includes(q) ||
-              j.device?.model?.toLowerCase().includes(q)
-          );
+          list = list.filter((j) => matchesJobSearch(j, q));
         }
         return {
           type: "jobs" as const,
@@ -515,14 +771,7 @@ export default function Dashboard() {
       case "in_progress_repairs": {
         let list = filteredJobs.filter((j) => j.status === "in_progress");
         if (q) {
-          list = list.filter(
-            (j) =>
-              String(j.job_number || "").toLowerCase().includes(q) ||
-              j.title?.toLowerCase().includes(q) ||
-              j.complaint?.toLowerCase().includes(q) ||
-              j.device?.brand?.toLowerCase().includes(q) ||
-              j.device?.model?.toLowerCase().includes(q)
-          );
+          list = list.filter((j) => matchesJobSearch(j, q));
         }
         return {
           type: "jobs" as const,
@@ -542,14 +791,7 @@ export default function Dashboard() {
           (j) => j.status === "qc_pending" || j.status === "qc" || j.status === "qc_check"
         );
         if (q) {
-          list = list.filter(
-            (j) =>
-              String(j.job_number || "").toLowerCase().includes(q) ||
-              j.title?.toLowerCase().includes(q) ||
-              j.complaint?.toLowerCase().includes(q) ||
-              j.device?.brand?.toLowerCase().includes(q) ||
-              j.device?.model?.toLowerCase().includes(q)
-          );
+          list = list.filter((j) => matchesJobSearch(j, q));
         }
         return {
           type: "jobs" as const,
@@ -567,14 +809,7 @@ export default function Dashboard() {
       case "completed_repairs": {
         let list = filteredJobs.filter((j) => j.status === "completed");
         if (q) {
-          list = list.filter(
-            (j) =>
-              String(j.job_number || "").toLowerCase().includes(q) ||
-              j.title?.toLowerCase().includes(q) ||
-              j.complaint?.toLowerCase().includes(q) ||
-              j.device?.brand?.toLowerCase().includes(q) ||
-              j.device?.model?.toLowerCase().includes(q)
-          );
+          list = list.filter((j) => matchesJobSearch(j, q));
         }
         return {
           type: "jobs" as const,
@@ -590,7 +825,11 @@ export default function Dashboard() {
         };
       }
       case "delivered_phones": {
-        let list = devices.filter((d) => d.status === "ready_for_sale" || d.status === "sold");
+        let list = devices.filter(
+          (d) =>
+            (d.custody_location || "owner_main") === "owner_main" &&
+            (d.status === "ready_for_sale" || d.status === "sold")
+        );
         if (q) {
           list = list.filter(
             (d) =>
@@ -601,14 +840,48 @@ export default function Dashboard() {
         }
         return {
           type: "devices" as const,
-          title: "Delivered & Ready Handsets",
-          subtitle: "Phones ready for customer handover or marked sold/delivered",
+          title: "Returned to Owner (Ready)",
+          subtitle: "Owner Main handsets ready for sale or marked sold/delivered",
           icon: CheckSquare,
           color: "#059669",
           count: list.length,
           total: deliveredPhones,
           fullLink: "/devices?status=ready_for_sale",
-          linkText: "Open in Phone Inventory →",
+          linkText: "Open in Phone & Warehouse →",
+          items: list,
+        };
+      }
+      case "open_rts": {
+        let list: Part[] = openRtRows.map((r: any) => ({
+          id: r.id,
+          part_name: r.part_name || r.rt_code || "Supplier RT",
+          name: r.part_name || r.rt_code || "Supplier RT",
+          sku: r.rt_code || "RT",
+          category: `${r.supplier_name || "Supplier"} (${r.status || "open"})`,
+          quantity: Number(r.quantity || 0),
+          current_stock: Number(r.quantity || 0),
+          reorder_level: 0,
+          unit_cost: Number(r.unit_price || 0),
+          unit_price: Number(r.unit_price || 0),
+        }));
+        if (q) {
+          list = list.filter(
+            (p) =>
+              (p.part_name || "").toLowerCase().includes(q) ||
+              (p.sku || "").toLowerCase().includes(q) ||
+              (p.category || "").toLowerCase().includes(q)
+          );
+        }
+        return {
+          type: "parts" as const,
+          title: "Open Supplier RTs",
+          subtitle: "Defective/return-to-supplier parts currently in Quarantine / RT flow",
+          icon: AlertTriangle,
+          color: "#ea580c",
+          count: list.length,
+          total: openRtCount,
+          fullLink: "/suppliers",
+          linkText: "Open in Suppliers & Purchases →",
           items: list,
         };
       }
@@ -617,9 +890,9 @@ export default function Dashboard() {
         if (q) {
           list = list.filter(
             (p) =>
-              p.part_name?.toLowerCase().includes(q) ||
-              p.sku?.toLowerCase().includes(q) ||
-              p.category?.toLowerCase().includes(q)
+              (p.part_name || p.name || "").toLowerCase().includes(q) ||
+              (p.sku || "").toLowerCase().includes(q) ||
+              (p.category || "").toLowerCase().includes(q)
           );
         }
         return {
@@ -631,66 +904,36 @@ export default function Dashboard() {
           count: list.length,
           total: parts.length,
           fullLink: "/parts",
-          linkText: "Open in Spare Parts & FIFO →",
-          items: list,
-        };
-      }
-      case "accessories": {
-        let list = accessories;
-        if (q) {
-          list = list.filter(
-            (a) =>
-              a.name?.toLowerCase().includes(q) ||
-              a.sku?.toLowerCase().includes(q) ||
-              a.category?.toLowerCase().includes(q) ||
-              (a.barcode || "").toLowerCase().includes(q)
-          );
-        }
-        return {
-          type: "accessories" as const,
-          title: "Accessories Stock",
-          subtitle: "Chargers, cables, tempered glass, cases, and audio accessories",
-          icon: Headphones,
-          color: "#8b5cf6",
-          count: list.length,
-          total: accessories.length,
-          fullLink: "/accessories",
-          linkText: "Open in Accessories →",
+          linkText: "Open Spare Parts Stock →",
           items: list,
         };
       }
       case "low_stock": {
         let pList = lowStockParts;
-        let aList = lowStockAccessories;
         if (q) {
-          pList = pList.filter((p) => p.part_name?.toLowerCase().includes(q) || p.sku?.toLowerCase().includes(q));
-          aList = aList.filter((a) => a.name?.toLowerCase().includes(q) || a.sku?.toLowerCase().includes(q));
+          pList = pList.filter(
+            (p) =>
+              (p.part_name || p.name || "").toLowerCase().includes(q) ||
+              (p.sku || "").toLowerCase().includes(q)
+          );
         }
         return {
           type: "low_stock" as const,
           title: "Low Stock Reorder Alerts",
-          subtitle: "Parts and accessories below minimum safety threshold",
+          subtitle: "Spare parts below minimum safety threshold",
           icon: AlertTriangle,
           color: "#ea580c",
-          count: pList.length + aList.length,
+          count: pList.length,
           total: totalLowStockAlerts,
           fullLink: "/parts",
           linkText: "Open in Spare Parts →",
           parts: pList,
-          accessories: aList,
         };
       }
       case "urgent_priority": {
         let list = filteredJobs.filter((j) => (j.priority || "").toLowerCase() === "urgent");
         if (q) {
-          list = list.filter(
-            (j) =>
-              String(j.job_number || "").toLowerCase().includes(q) ||
-              j.title?.toLowerCase().includes(q) ||
-              j.complaint?.toLowerCase().includes(q) ||
-              j.device?.brand?.toLowerCase().includes(q) ||
-              j.device?.model?.toLowerCase().includes(q)
-          );
+          list = list.filter((j) => matchesJobSearch(j, q));
         }
         return {
           type: "jobs" as const,
@@ -708,14 +951,7 @@ export default function Dashboard() {
       case "high_priority": {
         let list = filteredJobs.filter((j) => (j.priority || "").toLowerCase() === "high");
         if (q) {
-          list = list.filter(
-            (j) =>
-              String(j.job_number || "").toLowerCase().includes(q) ||
-              j.title?.toLowerCase().includes(q) ||
-              j.complaint?.toLowerCase().includes(q) ||
-              j.device?.brand?.toLowerCase().includes(q) ||
-              j.device?.model?.toLowerCase().includes(q)
-          );
+          list = list.filter((j) => matchesJobSearch(j, q));
         }
         return {
           type: "jobs" as const,
@@ -733,14 +969,7 @@ export default function Dashboard() {
       case "normal_priority": {
         let list = filteredJobs.filter((j) => !j.priority || (j.priority || "").toLowerCase() === "normal");
         if (q) {
-          list = list.filter(
-            (j) =>
-              String(j.job_number || "").toLowerCase().includes(q) ||
-              j.title?.toLowerCase().includes(q) ||
-              j.complaint?.toLowerCase().includes(q) ||
-              j.device?.brand?.toLowerCase().includes(q) ||
-              j.device?.model?.toLowerCase().includes(q)
-          );
+          list = list.filter((j) => matchesJobSearch(j, q));
         }
         return {
           type: "jobs" as const,
@@ -758,14 +987,7 @@ export default function Dashboard() {
       case "low_priority": {
         let list = filteredJobs.filter((j) => (j.priority || "").toLowerCase() === "low");
         if (q) {
-          list = list.filter(
-            (j) =>
-              String(j.job_number || "").toLowerCase().includes(q) ||
-              j.title?.toLowerCase().includes(q) ||
-              j.complaint?.toLowerCase().includes(q) ||
-              j.device?.brand?.toLowerCase().includes(q) ||
-              j.device?.model?.toLowerCase().includes(q)
-          );
+          list = list.filter((j) => matchesJobSearch(j, q));
         }
         return {
           type: "jobs" as const,
@@ -787,12 +1009,10 @@ export default function Dashboard() {
     activeFilterId,
     filterSearch,
     devices,
-    filteredDevices,
+    handedToManagerDevices,
     filteredJobs,
     parts,
-    accessories,
     lowStockParts,
-    lowStockAccessories,
     pendingRepairs,
     assignedRepairs,
     inProgressRepairs,
@@ -810,13 +1030,11 @@ export default function Dashboard() {
   return (
     <>
       {/* Page Header */}
-      <div className="page-head">
+      <div className="page-head parts-page-head">
         <div>
-          <div className="eyebrow">REAL-TIME WORKSHOP COMMAND CENTER</div>
-          <h1 style={{ fontSize: "22px", letterSpacing: "-0.5px", margin: 0 }}>
+          <div className="eyebrow" style={{ margin: 0 }}>
             Mobile Repair Workshop Overview
-          </h1>
-          <p>Live repair lifecycle tracking, technician bench workload, and inventory valuation.</p>
+          </div>
         </div>
 
         {/* Date Filters */}
@@ -837,6 +1055,7 @@ export default function Dashboard() {
                 { label: "Today", value: "today" },
                 { label: "This Week", value: "week" },
                 { label: "This Month", value: "month" },
+                { label: "Custom", value: "custom" },
               ] as const
             ).map((f) => (
               <button
@@ -857,6 +1076,24 @@ export default function Dashboard() {
               </button>
             ))}
           </div>
+
+          {dateFilter === "custom" && (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+              <input
+                type="date"
+                value={customStart}
+                onChange={(e) => setCustomStart(e.target.value)}
+                style={{ height: "32px", borderRadius: "6px", border: "1px solid #cbd5e1", padding: "0 8px", fontSize: "11.5px", background: "#fff" }}
+              />
+              <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>to</span>
+              <input
+                type="date"
+                value={customEnd}
+                onChange={(e) => setCustomEnd(e.target.value)}
+                style={{ height: "32px", borderRadius: "6px", border: "1px solid #cbd5e1", padding: "0 8px", fontSize: "11.5px", background: "#fff" }}
+              />
+            </div>
+          )}
 
           <div className="date-chip">
             <Calendar size={13} style={{ display: "inline-block", marginRight: "4px" }} />
@@ -882,14 +1119,17 @@ export default function Dashboard() {
               style={{
                 cursor: "pointer",
                 position: "relative",
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: "10px",
+                padding: "12px 14px",
               }}
               title={`Click to show ${label} data below`}
             >
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <div className={`stat-icon ${color}`} style={{ width: "34px", height: "34px", marginBottom: "8px" }}>
-                  <Icon size={18} />
-                </div>
-                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  <div className="stat-label" style={{ fontSize: "11px" }}>{label}</div>
                   {isActive && (
                     <span
                       style={{
@@ -897,7 +1137,7 @@ export default function Dashboard() {
                         fontWeight: 700,
                         color: "#0176d3",
                         background: "#e0f2fe",
-                        padding: "2px 6px",
+                        padding: "1px 6px",
                         borderRadius: "10px",
                         letterSpacing: "0.2px",
                       }}
@@ -905,28 +1145,33 @@ export default function Dashboard() {
                       ● VIEWING
                     </span>
                   )}
-                  <Link
-                    to={link}
-                    onClick={(e) => e.stopPropagation()}
-                    title={`Open full ${label} module`}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      color: "#64748b",
-                      padding: "2px",
-                      borderRadius: "4px",
-                    }}
-                  >
-                    <ArrowUpRight size={14} className="muted" />
-                  </Link>
                 </div>
+                <div className="stat-value" style={{ fontSize: "22px", margin: "2px 0" }}>
+                  {loading ? "..." : value}
+                </div>
+                <div className="stat-foot" style={{ fontSize: "10px" }}>{subtitle}</div>
               </div>
-              <div className="stat-label" style={{ fontSize: "11px" }}>{label}</div>
-              <div className="stat-value" style={{ fontSize: "24px", margin: "4px 0" }}>
-                {loading ? "..." : value}
+
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+                <div className={`stat-icon ${color}`} style={{ width: "34px", height: "34px", marginBottom: 0 }}>
+                  <Icon size={18} />
+                </div>
+                <Link
+                  to={link}
+                  onClick={(e) => e.stopPropagation()}
+                  title={`Open full ${label} module`}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    color: "#64748b",
+                    padding: "2px",
+                    borderRadius: "4px",
+                  }}
+                >
+                  <ArrowUpRight size={14} className="muted" />
+                </Link>
               </div>
-              <div className="stat-foot" style={{ fontSize: "10px" }}>{subtitle}</div>
             </div>
           );
         })}
@@ -939,75 +1184,107 @@ export default function Dashboard() {
           className="panel"
           style={{
             marginBottom: "24px",
-            border: `2px solid ${activeFilteredData.color}`,
-            borderRadius: "12px",
-            boxShadow: "0 4px 20px rgba(1, 118, 211, 0.08)",
+            border: `1.5px solid ${activeFilteredData.color}`,
+            borderRadius: "14px",
+            boxShadow: `0 8px 24px ${activeFilteredData.color}18`,
+            padding: 0,
+            overflow: "hidden",
           }}
         >
-          {/* Header */}
+          {/* Styled Top Banner Header */}
           <div
-            className="section-head"
             style={{
-              paddingBottom: "14px",
-              borderBottom: "1px solid #edf2f7",
-              flexWrap: "wrap",
+              padding: "16px 18px 14px",
+              background: `linear-gradient(135deg, ${activeFilteredData.color}12 0%, #ffffff 75%)`,
+              borderBottom: "1px solid #e2e8f0",
+              display: "grid",
               gap: "12px",
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-              <div
+            {/* Row 1: Icon + Title + Record Pill + Close Button */}
+            <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "12px" }}>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: "12px", minWidth: 0, flex: 1 }}>
+                <div
+                  style={{
+                    width: "40px",
+                    height: "40px",
+                    borderRadius: "10px",
+                    background: `${activeFilteredData.color}18`,
+                    color: activeFilteredData.color,
+                    border: `1px solid ${activeFilteredData.color}30`,
+                    display: "grid",
+                    placeItems: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  {React.createElement(activeFilteredData.icon, { size: 20 })}
+                </div>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    <h2 style={{ fontSize: "16px", fontWeight: 700, margin: 0, color: "#0f172a", lineHeight: 1.3 }}>
+                      {activeFilteredData.title}
+                    </h2>
+                    <span
+                      style={{
+                        background: `${activeFilteredData.color}18`,
+                        color: activeFilteredData.color,
+                        border: `1px solid ${activeFilteredData.color}35`,
+                        fontSize: "11px",
+                        fontWeight: 700,
+                        padding: "2px 9px",
+                        borderRadius: "999px",
+                        whiteSpace: "nowrap",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {activeFilteredData.count} record{activeFilteredData.count !== 1 ? "s" : ""}
+                    </span>
+                  </div>
+                  <p style={{ margin: "3px 0 0 0", fontSize: "12px", color: "#64748b", lineHeight: 1.4 }}>
+                    {activeFilteredData.subtitle}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setActiveFilterId(null)}
+                className="icon-btn"
+                title="Close filtered view"
                 style={{
-                  width: "38px",
-                  height: "38px",
-                  borderRadius: "10px",
-                  background: `${activeFilteredData.color}15`,
-                  color: activeFilteredData.color,
+                  width: "34px",
+                  height: "34px",
+                  borderRadius: "8px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#475569",
                   display: "grid",
                   placeItems: "center",
+                  cursor: "pointer",
                   flexShrink: 0,
                 }}
               >
-                {React.createElement(activeFilteredData.icon, { size: 20 })}
-              </div>
-              <div>
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                  <h2 style={{ fontSize: "16px", margin: 0, color: "#0f172a" }}>
-                    {activeFilteredData.title}
-                  </h2>
-                  <span
-                    style={{
-                      background: `${activeFilteredData.color}18`,
-                      color: activeFilteredData.color,
-                      fontSize: "11px",
-                      fontWeight: 700,
-                      padding: "2px 8px",
-                      borderRadius: "12px",
-                    }}
-                  >
-                    {activeFilteredData.count} record{activeFilteredData.count !== 1 ? "s" : ""}
-                  </span>
-                </div>
-                <p style={{ margin: "2px 0 0 0", fontSize: "12px", color: "#64748b" }}>
-                  {activeFilteredData.subtitle}
-                </p>
-              </div>
+                <X size={16} />
+              </button>
             </div>
 
-            {/* Controls: Search, Full Module Link, Close */}
-            <div style={{ display: "flex", alignItems: "center", gap: "10px", marginLeft: "auto", flexWrap: "wrap" }}>
+            {/* Row 2: Responsive Filter Input + Action Link */}
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <div
                 style={{
                   display: "flex",
                   alignItems: "center",
-                  gap: "6px",
-                  background: "#f8fafc",
+                  gap: "7px",
+                  background: "#ffffff",
                   border: "1.5px solid #cbd5e1",
                   borderRadius: "8px",
                   padding: "0 10px",
                   height: "36px",
+                  flex: "1 1 200px",
+                  minWidth: 0,
                 }}
               >
-                <Search size={15} style={{ color: "#94a3b8" }} />
+                <Search size={14} style={{ color: "#94a3b8", flexShrink: 0 }} />
                 <input
                   type="text"
                   placeholder="Filter these records..."
@@ -1017,15 +1294,17 @@ export default function Dashboard() {
                     border: 0,
                     outline: "none",
                     background: "transparent",
-                    fontSize: "12px",
+                    fontSize: "12.5px",
                     color: "#0f172a",
-                    width: "160px",
+                    width: "100%",
+                    minWidth: 0,
                   }}
                 />
                 {filterSearch && (
                   <button
+                    type="button"
                     onClick={() => setFilterSearch("")}
-                    style={{ background: "transparent", border: 0, cursor: "pointer", padding: 0, color: "#94a3b8" }}
+                    style={{ background: "transparent", border: 0, cursor: "pointer", padding: 0, color: "#94a3b8", flexShrink: 0 }}
                   >
                     <X size={13} />
                   </button>
@@ -1037,42 +1316,27 @@ export default function Dashboard() {
                 className="secondary-btn"
                 style={{
                   fontSize: "12px",
+                  fontWeight: 600,
                   height: "36px",
                   padding: "0 12px",
                   textDecoration: "none",
                   display: "inline-flex",
                   alignItems: "center",
                   gap: "6px",
+                  whiteSpace: "nowrap",
+                  flexShrink: 0,
+                  background: "#ffffff",
                 }}
               >
-                <span>{activeFilteredData.linkText}</span>
+                <span>{activeFilteredData.linkText.replace(/\s*→\s*$/, "")}</span>
                 <ExternalLink size={13} />
               </Link>
-
-              <button
-                type="button"
-                onClick={() => setActiveFilterId(null)}
-                className="icon-btn"
-                title="Close filtered view"
-                style={{
-                  width: "36px",
-                  height: "36px",
-                  borderRadius: "8px",
-                  border: "1px solid #e2e8f0",
-                  background: "#ffffff",
-                  color: "#64748b",
-                  display: "grid",
-                  placeItems: "center",
-                  cursor: "pointer",
-                }}
-              >
-                <X size={16} />
-              </button>
             </div>
           </div>
 
-          {/* Table Content */}
-          <div className="table-wrap" style={{ marginTop: "12px" }}>
+          <div style={{ padding: "14px 16px 16px" }}>
+            {/* 1. Desktop View: Full Tables */}
+            <div className="desktop-dashboard-jobs-table table-wrap" style={{ marginTop: 0 }}>
             {/* JOBS TABLE */}
             {activeFilteredData.type === "jobs" && (
               activeFilteredData.items.length === 0 ? (
@@ -1113,6 +1377,8 @@ export default function Dashboard() {
                           ? "#0176d3"
                           : "#64748b";
 
+                      const devMeta = getJobDeviceDisplay(job);
+
                       return (
                         <tr key={job.id}>
                           <td>
@@ -1121,12 +1387,27 @@ export default function Dashboard() {
                             </b>
                           </td>
                           <td>
-                            <div style={{ fontWeight: 600, color: "#1e293b" }}>
-                              {job.device?.brand || "Handset"} {job.device?.model || ""}
+                            <div style={{ fontWeight: 600, color: "#1e293b", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                              <span>{devMeta.title}</span>
+                              {devMeta.isCustomer && (
+                                <span
+                                  style={{
+                                    fontSize: "9.5px",
+                                    fontWeight: 700,
+                                    color: "#7c3aed",
+                                    background: "#f3e8ff",
+                                    border: "1px solid #ddd6fe",
+                                    borderRadius: "4px",
+                                    padding: "1px 5px",
+                                  }}
+                                >
+                                  {devMeta.jobCode || "CUSTOMER"}
+                                </span>
+                              )}
                             </div>
-                            {job.device?.imei && (
+                            {devMeta.imei !== "N/A" && (
                               <small style={{ color: "#64748b", fontSize: "10px" }}>
-                                IMEI: {job.device.imei}
+                                IMEI: {devMeta.imei}
                               </small>
                             )}
                           </td>
@@ -1170,13 +1451,7 @@ export default function Dashboard() {
                             </span>
                           </td>
                           <td>
-                            <span style={{ fontSize: "12px", color: "#334155" }}>
-                              {job.assignments?.[0]?.technician?.full_name ||
-                                (job.assignments?.[0]?.technician_id
-                                  ? staffList.find((s) => s.id === job.assignments?.[0]?.technician_id)?.full_name ||
-                                    "Assigned Tech"
-                                  : "Unassigned")}
-                            </span>
+                            <AssignedTechCell job={job} staffById={staffById} />
                           </td>
                           <td>
                             <small style={{ color: "#64748b" }}>
@@ -1184,7 +1459,11 @@ export default function Dashboard() {
                             </small>
                           </td>
                           <td style={{ textAlign: "right" }}>
-                            <Link to={`/jobs`} className="secondary-btn" style={{ fontSize: "11px", padding: "4px 8px", textDecoration: "none" }}>
+                            <Link
+                              to={devMeta.isCustomer ? `/customers?jobId=${job.id}` : `/jobs?jobId=${job.id}`}
+                              className="secondary-btn"
+                              style={{ fontSize: "11px", padding: "4px 8px", textDecoration: "none" }}
+                            >
                               View Job →
                             </Link>
                           </td>
@@ -1210,15 +1489,26 @@ export default function Dashboard() {
                       <th>IMEI Number</th>
                       <th>Storage & Color</th>
                       <th>Current Status</th>
-                      <th>Intake Date</th>
+                      <th>{activeFilterId === "handed_to_manager" ? "Handover Date" : "Intake Date"}</th>
                       <th style={{ textAlign: "right" }}>Action</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {activeFilteredData.items.map((dev: Device) => (
+                    {activeFilteredData.items.map((dev: Device) => {
+                      const displayDate =
+                        activeFilterId === "handed_to_manager"
+                          ? dev.last_handover_at || dev.created_at
+                          : dev.created_at;
+                      const holderName = dev.current_holder_id ? staffById.get(dev.current_holder_id)?.full_name : null;
+                      return (
                       <tr key={dev.id}>
                         <td>
                           <b style={{ color: "#1e293b" }}>{dev.brand} {dev.model}</b>
+                          {activeFilterId === "handed_to_manager" && holderName && (
+                            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                              Holder: {holderName}
+                            </div>
+                          )}
                         </td>
                         <td>
                           <span style={{ fontFamily: "monospace", fontSize: "12px", color: "#0176d3" }}>
@@ -1253,16 +1543,21 @@ export default function Dashboard() {
                         </td>
                         <td>
                           <small style={{ color: "#64748b" }}>
-                            {dev.created_at ? new Date(dev.created_at).toLocaleDateString("en-IN") : "—"}
+                            {displayDate ? new Date(displayDate).toLocaleDateString("en-IN") : "—"}
                           </small>
                         </td>
                         <td style={{ textAlign: "right" }}>
-                          <Link to="/devices" className="secondary-btn" style={{ fontSize: "11px", padding: "4px 8px", textDecoration: "none" }}>
+                          <Link
+                            to={activeFilterId === "handed_to_manager" ? "/devices?custody=workshop" : "/devices"}
+                            className="secondary-btn"
+                            style={{ fontSize: "11px", padding: "4px 8px", textDecoration: "none" }}
+                          >
                             View Device →
                           </Link>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               )
@@ -1330,76 +1625,11 @@ export default function Dashboard() {
               )
             )}
 
-            {/* ACCESSORIES TABLE */}
-            {activeFilteredData.type === "accessories" && (
-              activeFilteredData.items.length === 0 ? (
-                <div style={{ textAlign: "center", padding: "36px", color: "#64748b", fontSize: "13px" }}>
-                  No accessories found matching this filter.
-                </div>
-              ) : (
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Accessory Name</th>
-                      <th>Category</th>
-                      <th>SKU / Barcode</th>
-                      <th>Current Stock</th>
-                      <th>Min Safety Stock</th>
-                      <th>Selling Price</th>
-                      <th>Status</th>
-                      <th style={{ textAlign: "right" }}>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {activeFilteredData.items.map((acc: Accessory) => {
-                      const isLow = acc.current_stock <= acc.minimum_stock;
-                      return (
-                        <tr key={acc.id}>
-                          <td><b style={{ color: "#1e293b" }}>{acc.name}</b></td>
-                          <td><span className="tag">{acc.category}</span></td>
-                          <td>
-                            <div style={{ fontFamily: "monospace", fontSize: "12px", color: "#0176d3" }}>{acc.sku}</div>
-                            {acc.barcode && <small style={{ color: "#64748b" }}>{acc.barcode}</small>}
-                          </td>
-                          <td>
-                            <b style={{ fontSize: "14px", color: isLow ? "#dc2626" : "#15803d" }}>
-                              {acc.current_stock}
-                            </b>
-                          </td>
-                          <td>{acc.minimum_stock} units</td>
-                          <td>₹{Number(acc.selling_price || 0).toLocaleString("en-IN")}</td>
-                          <td>
-                            <span
-                              style={{
-                                fontSize: "10.5px",
-                                fontWeight: 700,
-                                padding: "2px 8px",
-                                borderRadius: "10px",
-                                background: isLow ? "#fee2e2" : "#dcfce7",
-                                color: isLow ? "#991b1b" : "#166534",
-                              }}
-                            >
-                              {isLow ? "Low Stock" : "In Stock"}
-                            </span>
-                          </td>
-                          <td style={{ textAlign: "right" }}>
-                            <Link to="/accessories" className="secondary-btn" style={{ fontSize: "11px", padding: "4px 8px", textDecoration: "none" }}>
-                              View Item →
-                            </Link>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              )
-            )}
-
-            {/* COMBINED LOW STOCK TABLE */}
+            {/* LOW STOCK PARTS TABLE */}
             {activeFilteredData.type === "low_stock" && (
-              activeFilteredData.parts.length === 0 && activeFilteredData.accessories.length === 0 ? (
+              activeFilteredData.parts.length === 0 ? (
                 <div style={{ textAlign: "center", padding: "36px", color: "#15803d", fontSize: "13px" }}>
-                  All items are healthy! No parts or accessories are currently below safety thresholds.
+                  All spare parts are healthy! No items are currently below safety thresholds.
                 </div>
               ) : (
                 <table>
@@ -1432,31 +1662,8 @@ export default function Dashboard() {
                           </span>
                         </td>
                         <td>
-                          <Link to="/procurement" className="primary-btn" style={{ fontSize: "11px", padding: "4px 8px", textDecoration: "none" }}>
-                            Create PO →
-                          </Link>
-                        </td>
-                      </tr>
-                    ))}
-                    {activeFilteredData.accessories.map((a: Accessory) => (
-                      <tr key={`acc-${a.id}`}>
-                        <td>
-                          <span className="tag" style={{ background: "#f3e8ff", color: "#7e22ce" }}>
-                            Accessory
-                          </span>
-                        </td>
-                        <td><b style={{ color: "#1e293b" }}>{a.name}</b></td>
-                        <td><span style={{ fontFamily: "monospace" }}>{a.sku}</span></td>
-                        <td><b style={{ color: "#dc2626" }}>{a.current_stock}</b></td>
-                        <td>{a.minimum_stock} units</td>
-                        <td>
-                          <span style={{ color: "#b91c1c", fontWeight: 700 }}>
-                            -{Math.max(0, a.minimum_stock - a.current_stock)} needed
-                          </span>
-                        </td>
-                        <td>
-                          <Link to="/accessories" className="secondary-btn" style={{ fontSize: "11px", padding: "4px 8px", textDecoration: "none" }}>
-                            Restock →
+                          <Link to="/suppliers" className="primary-btn" style={{ fontSize: "11px", padding: "4px 8px", textDecoration: "none", whiteSpace: "nowrap" }}>
+                            Receive Purchase →
                           </Link>
                         </td>
                       </tr>
@@ -1465,6 +1672,291 @@ export default function Dashboard() {
                 </table>
               )
             )}
+            </div>
+
+            {/* 2. Mobile View: Clean Card Layout for Every Drilldown Type */}
+            <div className="mobile-dashboard-jobs-cards" style={{ paddingBottom: "4px" }}>
+              {activeFilteredData.type === "jobs" && (
+                activeFilteredData.items.length === 0 ? (
+                  <div style={{ textAlign: "center", padding: "24px", color: "#64748b", background: "#f8fafc", borderRadius: "10px", fontSize: "13px" }}>
+                    No repair jobs found matching this filter.
+                  </div>
+                ) : (
+                  activeFilteredData.items.map((job: Job) => {
+                    const pLower = (job.priority || "normal").toLowerCase();
+                    const priorityColor =
+                      pLower === "urgent" ? "#dc2626" : pLower === "high" ? "#ea580c" : pLower === "normal" ? "#16a34a" : "#64748b";
+                    const statusColor =
+                      job.status === "completed" ? "#15803d" : job.status === "in_progress" ? "#ea580c" : job.status === "assigned" ? "#0176d3" : "#64748b";
+                    const devMeta = getJobDeviceDisplay(job);
+
+                    return (
+                      <div
+                        key={job.id}
+                        style={{
+                          background: "#ffffff",
+                          border: "1.5px solid #e2e8f0",
+                          borderRadius: "12px",
+                          padding: "12px 14px",
+                          display: "grid",
+                          gap: "8px",
+                          boxShadow: "0 2px 6px rgba(15, 23, 42, 0.04)",
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                          <span style={{ fontFamily: "monospace", fontWeight: 800, fontSize: "12px", color: "#0176d3", background: "#edf5fc", padding: "2px 8px", borderRadius: "6px" }}>
+                            {job.job_number || "JOB-TICKET"}
+                          </span>
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                            <span style={{ fontSize: "10px", fontWeight: 700, color: priorityColor, background: `${priorityColor}15`, padding: "2px 7px", borderRadius: "999px", textTransform: "capitalize" }}>
+                              {job.priority || "Normal"}
+                            </span>
+                            <span style={{ fontSize: "10px", fontWeight: 700, color: statusColor, background: `${statusColor}18`, padding: "2px 8px", borderRadius: "999px", textTransform: "capitalize" }}>
+                              {(job.status || "received").replace(/_/g, " ")}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div>
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                            <b style={{ fontSize: "13.5px", color: "#0f172a" }}>{devMeta.title}</b>
+                            {devMeta.isCustomer && (
+                              <span style={{ fontSize: "9.5px", fontWeight: 700, color: "#7c3aed", background: "#f3e8ff", border: "1px solid #ddd6fe", borderRadius: "4px", padding: "1px 5px" }}>
+                                {devMeta.jobCode || "CUSTOMER"}
+                              </span>
+                            )}
+                          </div>
+                          {devMeta.imei !== "N/A" && (
+                            <div style={{ fontSize: "11px", fontFamily: "monospace", color: "#64748b", marginTop: "2px" }}>
+                              IMEI: {devMeta.imei}
+                            </div>
+                          )}
+                        </div>
+
+                        <div style={{ background: "#f8fafc", borderLeft: "3px solid #0176d3", borderRadius: "0 6px 6px 0", padding: "6px 10px", fontSize: "12px", color: "#334155" }}>
+                          {job.complaint || job.title || "Hardware repair"}
+                          {job.diagnosis && (
+                            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                              Diag: {job.diagnosis}
+                            </div>
+                          )}
+                        </div>
+
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: "6px", borderTop: "1px solid #f1f5f9", gap: "8px", flexWrap: "wrap" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                            <AssignedTechCell job={job} staffById={staffById} />
+                            <span style={{ fontSize: "11px", color: "#94a3b8" }}>
+                              · {job.created_at ? new Date(job.created_at).toLocaleDateString("en-IN") : "—"}
+                            </span>
+                          </div>
+                          <Link
+                            to={devMeta.isCustomer ? `/customers?jobId=${job.id}` : `/jobs?jobId=${job.id}`}
+                            className="secondary-btn"
+                            style={{ fontSize: "11.5px", padding: "5px 10px", textDecoration: "none" }}
+                          >
+                            View Job →
+                          </Link>
+                        </div>
+                      </div>
+                    );
+                  })
+                )
+              )}
+
+              {activeFilteredData.type === "devices" && (
+                activeFilteredData.items.length === 0 ? (
+                  <div style={{ textAlign: "center", padding: "24px", color: "#64748b", background: "#f8fafc", borderRadius: "10px", fontSize: "13px" }}>
+                    No devices found matching this filter.
+                  </div>
+                ) : (
+                  activeFilteredData.items.map((dev: Device) => {
+                    const isReady = dev.status === "ready_for_sale" || dev.status === "sold";
+                    const isRepair = dev.status === "in_repair";
+                    const statusBg = isReady ? "#dcfce7" : isRepair ? "#ffedd5" : "#e0f2fe";
+                    const statusFg = isReady ? "#15803d" : isRepair ? "#c2410c" : "#0369a1";
+                    const custodyLoc = (dev.custody_location || "owner_main") === "workshop" ? "Workshop" : "Owner Main";
+
+                    return (
+                      <div
+                        key={dev.id}
+                        style={{
+                          background: "#ffffff",
+                          border: "1.5px solid #e2e8f0",
+                          borderRadius: "12px",
+                          padding: "12px 14px",
+                          display: "grid",
+                          gap: "8px",
+                          boxShadow: "0 2px 6px rgba(15, 23, 42, 0.04)",
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
+                          <b style={{ fontSize: "14px", color: "#0f172a" }}>{dev.brand} {dev.model}</b>
+                          <span style={{ fontSize: "10.5px", fontWeight: 700, background: statusBg, color: statusFg, padding: "2px 8px", borderRadius: "999px", textTransform: "capitalize", whiteSpace: "nowrap" }}>
+                            {(dev.status || "received").replace(/_/g, " ")}
+                          </span>
+                        </div>
+
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", fontSize: "11px" }}>
+                          <span style={{ fontFamily: "monospace", color: "#0176d3", background: "#f1f5f9", padding: "2px 7px", borderRadius: "5px", fontWeight: 600 }}>
+                            IMEI: {dev.imei || dev.imei1 || "No IMEI"}
+                          </span>
+                          <span style={{ color: "#475569", background: "#f8fafc", padding: "2px 7px", borderRadius: "5px", border: "1px solid #e2e8f0" }}>
+                            {dev.storage_capacity || "128GB"} · {dev.color || "Standard"}
+                          </span>
+                          <span style={{ color: custodyLoc === "Workshop" ? "#92400e" : "#0369a1", background: custodyLoc === "Workshop" ? "#fef3c7" : "#e0f2fe", padding: "2px 7px", borderRadius: "5px", fontWeight: 700 }}>
+                            {custodyLoc}
+                          </span>
+                        </div>
+
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: "6px", borderTop: "1px solid #f1f5f9" }}>
+                          <span style={{ fontSize: "11px", color: "#64748b" }}>
+                            {activeFilterId === "handed_to_manager"
+                              ? `Handover: ${
+                                  dev.last_handover_at || dev.created_at
+                                    ? new Date(dev.last_handover_at || dev.created_at).toLocaleDateString("en-IN")
+                                    : "—"
+                                }`
+                              : `Intake: ${dev.created_at ? new Date(dev.created_at).toLocaleDateString("en-IN") : "—"}`}
+                          </span>
+                          <Link
+                            to={activeFilterId === "handed_to_manager" ? "/devices?custody=workshop" : "/devices"}
+                            className="secondary-btn"
+                            style={{ fontSize: "11.5px", padding: "5px 10px", textDecoration: "none" }}
+                          >
+                            View Device →
+                          </Link>
+                        </div>
+                      </div>
+                    );
+                  })
+                )
+              )}
+
+              {activeFilteredData.type === "parts" && (
+                activeFilteredData.items.length === 0 ? (
+                  <div style={{ textAlign: "center", padding: "24px", color: "#64748b", background: "#f8fafc", borderRadius: "10px", fontSize: "13px" }}>
+                    No spare parts found matching this filter.
+                  </div>
+                ) : (
+                  activeFilteredData.items.map((part: Part) => {
+                    const qty = part.quantity ?? part.current_stock ?? 0;
+                    const minLvl = part.reorder_level || 5;
+                    const isLow = qty <= minLvl;
+
+                    return (
+                      <div
+                        key={part.id}
+                        style={{
+                          background: "#ffffff",
+                          border: "1.5px solid #e2e8f0",
+                          borderRadius: "12px",
+                          padding: "12px 14px",
+                          display: "grid",
+                          gap: "9px",
+                          boxShadow: "0 2px 6px rgba(15, 23, 42, 0.04)",
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
+                          <div>
+                            <b style={{ fontSize: "13.5px", color: "#0f172a", display: "block" }}>{part.part_name || part.name}</b>
+                            <span style={{ fontSize: "11px", fontFamily: "monospace", color: "#0176d3", fontWeight: 600 }}>
+                              {part.sku || "No SKU"} · {part.category || "General"}
+                            </span>
+                          </div>
+                          <span style={{ fontSize: "10.5px", fontWeight: 700, padding: "2px 8px", borderRadius: "999px", background: isLow ? "#fee2e2" : "#dcfce7", color: isLow ? "#991b1b" : "#166534", whiteSpace: "nowrap" }}>
+                            {isLow ? "Low Stock" : "In Stock"}
+                          </span>
+                        </div>
+
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "6px", background: "#f8fafc", borderRadius: "8px", padding: "8px 10px", textAlign: "center" }}>
+                          <div>
+                            <div style={{ fontSize: "10px", color: "#64748b" }}>Stock</div>
+                            <b style={{ fontSize: "14px", color: isLow ? "#dc2626" : "#15803d" }}>{qty}</b>
+                          </div>
+                          <div>
+                            <div style={{ fontSize: "10px", color: "#64748b" }}>Reorder</div>
+                            <b style={{ fontSize: "13px", color: "#334155" }}>{minLvl}</b>
+                          </div>
+                          <div>
+                            <div style={{ fontSize: "10px", color: "#64748b" }}>Unit Cost</div>
+                            <b style={{ fontSize: "13px", color: "#0f172a" }}>₹{Number(part.unit_cost || 0).toLocaleString("en-IN")}</b>
+                          </div>
+                        </div>
+
+                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                          <Link to="/parts" className="secondary-btn" style={{ fontSize: "11.5px", padding: "5px 10px", textDecoration: "none" }}>
+                            View Part →
+                          </Link>
+                        </div>
+                      </div>
+                    );
+                  })
+                )
+              )}
+
+              {activeFilteredData.type === "low_stock" && (
+                activeFilteredData.parts.length === 0 ? (
+                  <div style={{ textAlign: "center", padding: "24px", color: "#15803d", background: "#f0fdf4", borderRadius: "10px", fontSize: "13px" }}>
+                    All spare parts are healthy! No items are currently below safety thresholds.
+                  </div>
+                ) : (
+                  activeFilteredData.parts.map((p: Part) => {
+                    const qty = p.quantity ?? p.current_stock ?? 0;
+                    const minLvl = p.reorder_level || 5;
+                    const deficit = Math.max(0, minLvl - qty);
+
+                    return (
+                      <div
+                        key={`mobile-part-${p.id}`}
+                        style={{
+                          background: "#ffffff",
+                          border: "1.5px solid #fed7aa",
+                          borderRadius: "12px",
+                          padding: "12px 14px",
+                          display: "grid",
+                          gap: "9px",
+                          boxShadow: "0 2px 6px rgba(234, 88, 12, 0.06)",
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
+                          <div style={{ minWidth: 0 }}>
+                            <span style={{ display: "inline-block", fontSize: "10px", fontWeight: 700, background: "#e0f2fe", color: "#0284c7", padding: "1px 7px", borderRadius: "999px", marginBottom: "4px" }}>
+                              Spare Part
+                            </span>
+                            <b style={{ fontSize: "14px", color: "#0f172a", display: "block", wordBreak: "break-word" }}>
+                              {p.part_name || p.name}
+                            </b>
+                          </div>
+                          <span style={{ fontSize: "11px", fontWeight: 800, background: "#fee2e2", color: "#b91c1c", padding: "3px 8px", borderRadius: "999px", whiteSpace: "nowrap", flexShrink: 0 }}>
+                            -{deficit} needed
+                          </span>
+                        </div>
+
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", background: "#fff7ed", borderRadius: "8px", padding: "8px 10px" }}>
+                          <div>
+                            <div style={{ fontSize: "10px", color: "#9a3412" }}>Current Stock</div>
+                            <b style={{ fontSize: "15px", color: "#dc2626" }}>{qty} units</b>
+                          </div>
+                          <div>
+                            <div style={{ fontSize: "10px", color: "#64748b" }}>Reorder Threshold</div>
+                            <b style={{ fontSize: "14px", color: "#334155" }}>{minLvl} units</b>
+                          </div>
+                        </div>
+
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", paddingTop: "6px", borderTop: "1px solid #f1f5f9", flexWrap: "wrap" }}>
+                          <span style={{ fontFamily: "monospace", fontSize: "11px", color: "#475569", background: "#f8fafc", padding: "3px 8px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
+                            SKU: {p.sku || "N/A"}
+                          </span>
+                          <Link to="/suppliers" className="primary-btn" style={{ fontSize: "11.5px", padding: "6px 12px", textDecoration: "none", whiteSpace: "nowrap" }}>
+                            Receive Purchase →
+                          </Link>
+                        </div>
+                      </div>
+                    );
+                  })
+                )
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -1483,7 +1975,7 @@ export default function Dashboard() {
 
           <div style={{ display: "grid", gap: "10px", marginTop: "16px" }}>
             {[
-              { id: "phones_received", label: "1. Intake / Received", count: filteredJobs.filter((j) => j.status === "received").length, color: "#94a3b8" },
+              { id: "intake_received", label: "1. Intake / Received", count: filteredJobs.filter((j) => j.status === "received").length, color: "#94a3b8" },
               { id: "assigned_repairs", label: "2. Assigned to Tech", count: assignedRepairs, color: "#818cf8" },
               { id: "in_progress_repairs", label: "3. In Bench Repair", count: inProgressRepairs, color: "#f59e0b" },
               { id: "qc_testing", label: "4. QC Testing Gate", count: qcTestingRepairs, color: "#0ea5e9" },
@@ -1642,7 +2134,7 @@ export default function Dashboard() {
                 borderRadius: "8px",
                 cursor: "pointer",
               }}
-              title="Click to show low stock parts and accessories"
+              title="Click to show low stock spare parts"
             >
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#c2410c", fontWeight: 700, fontSize: "12px" }}>
@@ -1653,12 +2145,12 @@ export default function Dashboard() {
                 )}
               </div>
               <div style={{ fontSize: "11px", color: "#9a3412", marginTop: "4px" }}>
-                {lowStockParts.length} spare parts and {lowStockAccessories.length} accessories are below minimum safety stock levels. (Click to view)
+                {lowStockParts.length} spare parts are below minimum safety stock levels. (Click to view)
               </div>
             </div>
           ) : (
             <div style={{ marginTop: "14px", padding: "12px", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "8px", color: "#15803d", fontSize: "11px" }}>
-              <b>Inventory Optimal:</b> All parts and accessories are within healthy safety stock levels.
+              <b>Inventory Optimal:</b> All spare parts are within healthy safety stock levels.
             </div>
           )}
         </section>
@@ -1833,10 +2325,7 @@ export default function Dashboard() {
                       ? "#ea580c"
                       : "#64748b";
 
-                  const assignedTechs =
-                    job.assignments && job.assignments.length > 0
-                      ? job.assignments.map((a: any) => a.technician?.full_name || a.technician_name || "Tech").join(", ")
-                      : "Unassigned";
+                  const devMeta = getJobDeviceDisplay(job);
 
                   return (
                     <tr key={job.id}>
@@ -1846,11 +2335,28 @@ export default function Dashboard() {
                         </b>
                       </td>
                       <td>
-                        <b>{job.device ? `${job.device.brand} ${job.device.model}` : "Unknown Device"}</b>
+                        <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                          <b>{devMeta.title}</b>
+                          {devMeta.isCustomer && (
+                            <span
+                              style={{
+                                fontSize: "9.5px",
+                                fontWeight: 700,
+                                color: "#7c3aed",
+                                background: "#f3e8ff",
+                                border: "1px solid #ddd6fe",
+                                borderRadius: "4px",
+                                padding: "1px 5px",
+                              }}
+                            >
+                              {devMeta.jobCode || "CUSTOMER"}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td>
                         <span style={{ fontFamily: "monospace", fontSize: "10px", color: "#64748b" }}>
-                          {job.device?.imei || job.device?.imei1 || "N/A"}
+                          {devMeta.imei}
                         </span>
                       </td>
                       <td>
@@ -1894,7 +2400,7 @@ export default function Dashboard() {
                         </span>
                       </td>
                       <td>
-                        <span style={{ fontSize: "11px", color: "#475569" }}>{assignedTechs}</span>
+                        <AssignedTechCell job={job} staffById={staffById} />
                       </td>
                       <td>
                         <span style={{ fontSize: "10px", color: "#94a3b8" }}>
@@ -1927,11 +2433,6 @@ export default function Dashboard() {
               const priorityColor =
                 jobPriority === "urgent" ? "#dc2626" : jobPriority === "high" ? "#ea580c" : "#64748b";
 
-              const assignedTechs =
-                job.assignments && job.assignments.length > 0
-                  ? job.assignments.map((a: any) => a.technician?.full_name || a.technician_name || "Tech").join(", ")
-                  : "Unassigned";
-
               const isCompleted = job.status === "completed";
               const isInProgress = job.status === "in_progress";
               const isQc = job.status === "qc_pending";
@@ -1940,6 +2441,7 @@ export default function Dashboard() {
               const statusColor = isCompleted ? "#15803d" : isInProgress ? "#c2410c" : isQc ? "#7955c7" : "#0176d3";
 
               const problem = job.problem_description || job.complaint || job.diagnosis;
+              const devMeta = getJobDeviceDisplay(job);
 
               return (
                 <div
@@ -1995,11 +2497,28 @@ export default function Dashboard() {
 
                   {/* Device Name & IMEI */}
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: "8px", flexWrap: "wrap" }}>
-                    <b style={{ fontSize: "14px", color: "#0f172a", fontWeight: 700 }}>
-                      {job.device ? `${job.device.brand} ${job.device.model}` : "Unknown Handset"}
-                    </b>
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                      <b style={{ fontSize: "14px", color: "#0f172a", fontWeight: 700 }}>
+                        {devMeta.title}
+                      </b>
+                      {devMeta.isCustomer && (
+                        <span
+                          style={{
+                            fontSize: "9.5px",
+                            fontWeight: 700,
+                            color: "#7c3aed",
+                            background: "#f3e8ff",
+                            border: "1px solid #ddd6fe",
+                            borderRadius: "4px",
+                            padding: "1px 5px",
+                          }}
+                        >
+                          {devMeta.jobCode || "CUSTOMER"}
+                        </span>
+                      )}
+                    </div>
                     <span style={{ fontSize: "11px", fontFamily: "monospace", color: "#475569", background: "#f8fafc", padding: "2px 7px", borderRadius: "4px", border: "1px solid #e2e8f0" }}>
-                      IMEI: {job.device?.imei || job.device?.imei1 || "N/A"}
+                      IMEI: {devMeta.imei}
                     </span>
                   </div>
 
@@ -2026,9 +2545,7 @@ export default function Dashboard() {
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: "8px", borderTop: "1px solid #f1f5f9" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
                       <span style={{ fontSize: "11px", color: "#64748b" }}>Tech:</span>
-                      <b style={{ fontSize: "11px", color: assignedTechs === "Unassigned" ? "#94a3b8" : "#334155" }}>
-                        {assignedTechs}
-                      </b>
+                      <AssignedTechCell job={job} staffById={staffById} />
                       <span
                         style={{
                           fontSize: "9.5px",
@@ -2045,7 +2562,7 @@ export default function Dashboard() {
                     </div>
 
                     <Link
-                      to="/jobs"
+                      to={devMeta.isCustomer ? `/customers?jobId=${job.id}` : `/jobs?jobId=${job.id}`}
                       style={{
                         fontSize: "11.5px",
                         fontWeight: 600,

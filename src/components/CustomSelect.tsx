@@ -146,19 +146,28 @@ export default function CustomSelect({
           style={{
             display: "inline-flex",
             alignItems: "center",
-            gap: "5px",
+            gap: "4px",
+            minWidth: 0,
             overflow: "hidden",
-            textOverflow: "ellipsis",
             whiteSpace: "nowrap",
             flex: 1,
           }}
         >
           {label && (
-            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600 }}>
+            <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 600, flexShrink: 0 }}>
               {label}:
             </span>
           )}
-          <span style={{ fontWeight: 500, color: selectedOption ? "#0f172a" : "#94a3b8" }}>
+          <span
+            style={{
+              fontWeight: 500,
+              color: selectedOption ? "#0f172a" : "#94a3b8",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+              minWidth: 0,
+            }}
+          >
             {displayLabel}
           </span>
         </span>

@@ -131,7 +131,11 @@ export default function CameraImeiScanner({
       setIsStarting(false);
       console.warn("Camera start error:", err);
       const msg = err?.message || String(err);
-      if (msg.includes("Permission") || msg.includes("denied") || msg.includes("NotAllowedError")) {
+      if (!window.isSecureContext) {
+        setErrorMsg(
+          "Camera requires HTTPS. Local http:// IP par browser camera block karta hai — Vercel (https://) live link par camera scan chalega."
+        );
+      } else if (msg.includes("Permission") || msg.includes("denied") || msg.includes("NotAllowedError")) {
         setErrorMsg("Camera permission denied. Please allow camera access in your browser settings to scan barcodes.");
       } else if (msg.includes("NotFoundError") || msg.includes("DevicesNotFoundError")) {
         setErrorMsg("No camera device found on this system. You can type the IMEI manually.");

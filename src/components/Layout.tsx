@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from "react";
-import { NavLink, Outlet } from "react-router-dom";
+import React, { useState, useEffect, useCallback } from "react";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   LayoutDashboard,
   Smartphone,
@@ -19,12 +19,35 @@ import {
   ShieldCheck,
   UserCheck,
   ChevronDown,
-  Headphones,
   Users,
+  KeyRound,
+  Eye,
+  EyeOff,
   type LucideIcon,
 } from "lucide-react";
 import { useAuth } from "../lib/auth";
-import CustomSelect from "./CustomSelect";
+import { supabase } from "../lib/supabase";
+import { getIncomingPendingHandoverCount } from "../lib/deviceHandovers";
+
+const ROLE_LABELS: Record<string, string> = {
+  owner: "Owner",
+  workshop_manager: "Workshop Manager",
+  technician: "Technician",
+  inventory: "Inventory / Warehouse",
+  qc_inspector: "QC Inspector",
+  procurement: "Procurement",
+  manager: "Manager",
+  owner_qc: "Owner QC",
+  intake: "Intake Staff",
+  manager_team: "Workshop Coordinator",
+};
+
+function formatRoleLabel(role?: string | null): string {
+  if (!role) return "No Verified Role";
+  const key = role.trim().toLowerCase();
+  if (ROLE_LABELS[key]) return ROLE_LABELS[key];
+  return key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
 
 interface NavItem {
   label: string;
@@ -38,52 +61,52 @@ const allNavItems: NavItem[] = [
     label: "Dashboard",
     to: "/",
     icon: LayoutDashboard,
-    roles: ["owner", "workshop_manager", "technician", "inventory", "qc_inspector", "procurement"],
+    roles: ["owner", "workshop_manager", "technician", "inventory", "qc_inspector", "procurement", "manager", "owner_qc", "intake", "manager_team"],
   },
   {
-    label: "Phone Inventory",
+    label: "Phone & Warehouse",
     to: "/devices",
     icon: Smartphone,
-    roles: ["owner", "workshop_manager", "technician", "inventory", "procurement", "qc_inspector"],
+    roles: ["owner", "workshop_manager", "manager", "intake", "inventory", "qc_inspector", "owner_qc"],
+  },
+  {
+    label: "Customer Phones",
+    to: "/customers",
+    icon: UserCheck,
+    roles: ["owner", "workshop_manager", "manager", "intake", "manager_team"],
   },
   {
     label: "Repair Job Cards",
     to: "/jobs",
     icon: ClipboardList,
-    roles: ["owner", "workshop_manager", "technician", "qc_inspector"],
-  },
-  {
-    label: "Intake Inspections",
-    to: "/inspections",
-    icon: CheckSquare,
-    roles: ["owner", "workshop_manager", "technician", "qc_inspector"],
+    roles: ["owner", "workshop_manager", "technician", "manager", "manager_team"],
   },
   {
     label: "Quality Control",
     to: "/qc",
     icon: CheckCircle2,
-    roles: ["owner", "workshop_manager", "qc_inspector"],
+    roles: ["owner", "workshop_manager", "qc_inspector", "manager", "owner_qc", "intake", "manager_team"],
   },
   {
-    label: "Spare Parts & FIFO",
+    label: "Handover & OTP",
+    to: "/handovers",
+    icon: ShieldCheck,
+    roles: ["owner", "workshop_manager", "manager", "owner_qc", "manager_team"],
+  },
+  {
+    label: "Spare Parts Stock",
     to: "/parts",
     icon: Wrench,
-    roles: ["owner", "workshop_manager", "technician", "inventory", "procurement"],
+    roles: ["owner", "workshop_manager", "technician", "inventory", "procurement", "manager"],
   },
   {
-    label: "Accessories",
-    to: "/accessories",
-    icon: Headphones,
-    roles: ["owner", "workshop_manager", "inventory", "procurement"],
-  },
-  {
-    label: "Procurement & POs",
-    to: "/procurement",
+    label: "Suppliers & Purchases",
+    to: "/suppliers",
     icon: Truck,
-    roles: ["owner", "workshop_manager", "inventory", "procurement"],
+    roles: ["owner", "workshop_manager", "inventory", "procurement", "manager"],
   },
   {
-    label: "Goods Receipts (FIFO)",
+    label: "Stock Received",
     to: "/goods-receipts",
     icon: Package,
     roles: ["owner", "workshop_manager", "inventory", "procurement"],
@@ -92,7 +115,7 @@ const allNavItems: NavItem[] = [
     label: "Reports & Analytics",
     to: "/reports",
     icon: BarChart3,
-    roles: ["owner", "workshop_manager", "technician", "inventory", "procurement", "qc_inspector"],
+    roles: ["owner", "workshop_manager", "inventory", "procurement", "manager"],
   },
   {
     label: "Staff & Technicians",
@@ -104,6 +127,13 @@ const allNavItems: NavItem[] = [
 
 export default function Layout() {
   const [open, setOpen] = useState(false);
+  const [pwdModalOpen, setPwdModalOpen] = useState(false);
+  const [newPwd, setNewPwd] = useState("");
+  const [confirmPwd, setConfirmPwd] = useState("");
+  const [showNewPwd, setShowNewPwd] = useState(false);
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const [pwdError, setPwdError] = useState<string | null>(null);
+  const [pwdSuccess, setPwdSuccess] = useState<string | null>(null);
   const [desktopCollapsed, setDesktopCollapsed] = useState(() => {
     try {
       return localStorage.getItem("ph_desktop_sidebar_collapsed") === "true";
@@ -111,6 +141,48 @@ export default function Layout() {
       return false;
     }
   });
+
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  function openChangePasswordModal() {
+    setNewPwd("");
+    setConfirmPwd("");
+    setShowNewPwd(false);
+    setPwdError(null);
+    setPwdSuccess(null);
+    setPwdModalOpen(true);
+  }
+
+  async function handleChangePassword(e: React.FormEvent) {
+    e.preventDefault();
+    setPwdError(null);
+    setPwdSuccess(null);
+    if (newPwd.length < 6) {
+      setPwdError("Password kam se kam 6 characters ka hona chahiye.");
+      return;
+    }
+    if (newPwd !== confirmPwd) {
+      setPwdError("Dono passwords match nahi kar rahe.");
+      return;
+    }
+    if (!supabase) {
+      setPwdError("Supabase configured nahi hai.");
+      return;
+    }
+    setPwdBusy(true);
+    try {
+      const { error: updErr } = await supabase.auth.updateUser({ password: newPwd });
+      if (updErr) throw updErr;
+      setPwdSuccess("Password successfully update ho gaya!");
+      setNewPwd("");
+      setConfirmPwd("");
+    } catch (err: any) {
+      setPwdError(err?.message || "Password update karne me error aaya.");
+    } finally {
+      setPwdBusy(false);
+    }
+  }
 
   function handleMenuToggle() {
     if (window.innerWidth <= 768) {
@@ -120,7 +192,7 @@ export default function Layout() {
         const next = !prev;
         try {
           localStorage.setItem("ph_desktop_sidebar_collapsed", String(next));
-        } catch {}
+        } catch { }
         return next;
       });
     }
@@ -138,7 +210,33 @@ export default function Layout() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
-  const { user, profile, role, isAuthorizedForFifo, signOut, switchRole, error } = useAuth();
+  const { user, profile, role, isLoading, isAuthorizedForFifo, signOut, error } = useAuth();
+  const [pendingHandoverCount, setPendingHandoverCount] = useState(0);
+
+  const refreshHandoverBadge = useCallback(async () => {
+    if (!user?.id) {
+      setPendingHandoverCount(0);
+      return;
+    }
+    const cnt = await getIncomingPendingHandoverCount(user.id, role).catch(() => 0);
+    setPendingHandoverCount(cnt);
+  }, [user?.id, role]);
+
+  useEffect(() => {
+    refreshHandoverBadge();
+  }, [refreshHandoverBadge, location.pathname]);
+
+  useEffect(() => {
+    const onUpdate = () => {
+      refreshHandoverBadge();
+    };
+    window.addEventListener("ph:handover-updated", onUpdate);
+    window.addEventListener("focus", onUpdate);
+    return () => {
+      window.removeEventListener("ph:handover-updated", onUpdate);
+      window.removeEventListener("focus", onUpdate);
+    };
+  }, [refreshHandoverBadge]);
 
   // Strict Security Rule: Never default a missing or invalid role to 'owner'
   const currentRole = role || null;
@@ -146,16 +244,16 @@ export default function Layout() {
   // Filter links by verified current role: if role is missing/unverified, deny protected links
   const filteredLinks = currentRole
     ? allNavItems.filter((item) => {
-        if (currentRole === "owner") return true;
-        return item.roles.includes(currentRole);
-      })
+      if (currentRole === "owner") return true;
+      return item.roles.includes(currentRole);
+    })
     : [];
 
   const userInitial = profile?.full_name
     ? profile.full_name[0].toUpperCase()
     : user?.email
-    ? user.email[0].toUpperCase()
-    : "PH";
+      ? user.email[0].toUpperCase()
+      : "PH";
 
   return (
     <div className="shell">
@@ -182,7 +280,22 @@ export default function Layout() {
               title={label}
             >
               <Icon size={18} />
-              <span>{label}</span>
+              <span style={{ flex: 1 }}>{label}</span>
+              {to === "/handovers" && pendingHandoverCount > 0 && !desktopCollapsed && (
+                <span
+                  style={{
+                    background: "#f59e0b",
+                    color: "#ffffff",
+                    borderRadius: "999px",
+                    fontSize: "10.5px",
+                    fontWeight: 800,
+                    padding: "1px 7px",
+                    lineHeight: 1.5,
+                  }}
+                >
+                  {pendingHandoverCount}
+                </span>
+              )}
             </NavLink>
           ))}
         </nav>
@@ -204,29 +317,47 @@ export default function Layout() {
             <small
               style={{
                 textTransform: "capitalize",
-                color: isAuthorizedForFifo ? "#15945b" : "#8292a8",
+                color: isAuthorizedForFifo ? "#86efac" : "rgba(203, 213, 225, 0.72)",
                 fontWeight: 600,
               }}
             >
-              {currentRole ? `${currentRole.replace("_", " ")} access` : "Unverified / No Access"}
+              {currentRole ? `${formatRoleLabel(currentRole)} Access` : "Unverified / No Access"}
             </small>
           </div>
 
           {user && (
-            <button
-              onClick={() => signOut()}
-              title="Sign out of Supabase"
-              style={{
-                background: "transparent",
-                border: 0,
-                cursor: "pointer",
-                padding: 4,
-                display: "grid",
-                placeItems: "center",
-              }}
-            >
-              <LogOut size={16} className="muted" />
-            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+              <button
+                type="button"
+                onClick={openChangePasswordModal}
+                title="Change Password"
+                style={{
+                  background: "transparent",
+                  border: 0,
+                  cursor: "pointer",
+                  padding: 4,
+                  display: "grid",
+                  placeItems: "center",
+                }}
+              >
+                <KeyRound size={15} className="muted" />
+              </button>
+              <button
+                type="button"
+                onClick={() => signOut()}
+                title="Sign out of Supabase"
+                style={{
+                  background: "transparent",
+                  border: 0,
+                  cursor: "pointer",
+                  padding: 4,
+                  display: "grid",
+                  placeItems: "center",
+                }}
+              >
+                <LogOut size={16} className="muted" />
+              </button>
+            </div>
           )}
         </div>
       </aside>
@@ -251,60 +382,80 @@ export default function Layout() {
 
           <div className="topbar-brand">
             <span className="mobile-brand-mark">PH</span>
-            <b className="mobile-title">Phone Hub</b>
-            <b className="desktop-title">Phone Hub Mobile Repair Workshop</b>
-            <small className="desktop-subtitle"> / Workshop Operations</small>
+            <b className="mobile-title" style={{ color: "#ffffff" }}>Phone Hub</b>
+            <div
+              className="desktop-title"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "8px",
+                background: "#3b2d7a",
+                border: "1px solid rgba(167, 139, 250, 0.35)",
+                borderRadius: "999px",
+                padding: "4px 14px 4px 5px",
+                color: "#ffffff",
+                fontSize: "12.5px",
+                fontWeight: 600,
+              }}
+            >
+              <span
+                style={{
+                  width: "24px",
+                  height: "24px",
+                  borderRadius: "50%",
+                  background: "#140f2d",
+                  color: "#ffffff",
+                  display: "grid",
+                  placeItems: "center",
+                  fontSize: "10px",
+                  fontWeight: 800,
+                  flexShrink: 0,
+                }}
+              >
+                PH
+              </span>
+              <span>Phone Hub Mobile Repair Workshop</span>
+              <small className="desktop-subtitle" style={{ color: "#d8b4fe", fontWeight: 500 }}>
+                / Workshop Operations
+              </small>
+            </div>
           </div>
 
           <div className="top-right">
-            {/* Interactive Role Switcher (Preview Only) */}
+            {/* Fixed Verified Role Badge (reflects signed-in user's assigned DB role) */}
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <span className="role-preview-label" style={{ fontSize: "11px", color: "#64748b" }} title="Preview UI permissions in browser (cannot grant backend DB rights)">
-                Role Preview:
+              <span className="role-preview-label" style={{ fontSize: "11px", color: "#ffffff", fontWeight: 600 }}>
+                Role:
               </span>
-              <CustomSelect
-                value={currentRole || ""}
-                onChange={(val) => switchRole(val)}
-                disabled={!user || !role}
-                align="right"
-                minWidth="95px"
-                height="32px"
-                menuWidth="195px"
-                triggerStyle={{
-                  height: "32px",
-                  padding: "0 8px 0 10px",
-                  fontSize: "11.5px",
-                  fontWeight: 600,
-                  borderRadius: "7px",
-                  background: currentRole ? "#ffffff" : "#fee2e2",
-                  color: currentRole ? "#0f172a" : "#991b1b",
-                  border: "1.5px solid #cbd5e1",
-                }}
-                options={[
-                  ...(!currentRole ? [{ value: "", label: "No Verified Role" }] : []),
-                  { value: "owner", label: "Owner" },
-                  { value: "workshop_manager", label: "Workshop Manager" },
-                  { value: "technician", label: "Technician" },
-                  { value: "inventory", label: "Inventory / Warehouse" },
-                  { value: "qc_inspector", label: "QC Inspector" },
-                  { value: "procurement", label: "Procurement" },
-                ]}
-              />
-            </div>
-
-            {user ? (
               <span
-                className="status-pill"
+                title={
+                  isLoading && !currentRole
+                    ? "Verifying account role..."
+                    : currentRole
+                      ? `Assigned account role: ${formatRoleLabel(currentRole)}`
+                      : "No verified role assigned"
+                }
                 style={{
-                  background: isAuthorizedForFifo ? "#e8f8f0" : "#f1f7fd",
-                  color: isAuthorizedForFifo ? "#15945b" : "#0176d3",
-                  fontWeight: 600,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  height: "32px",
+                  padding: "0 11px",
+                  fontSize: "11.5px",
+                  fontWeight: 700,
+                  borderRadius: "7px",
+                  background: isLoading && !currentRole ? "#ffffff" : currentRole ? "#ffffff" : "#fee2e2",
+                  color: isLoading && !currentRole ? "#475569" : currentRole ? "#0f172a" : "#991b1b",
+                  border: isLoading && !currentRole ? "1.5px solid #cbd5e1" : currentRole ? "1.5px solid #cbd5e1" : "1.5px solid #fca5a5",
+                  whiteSpace: "nowrap",
                 }}
               >
-                <i style={{ background: isAuthorizedForFifo ? "#16a36a" : "#0176d3" }} />
-                {user.email}
+                <ShieldCheck size={13} color={isLoading && !currentRole ? "#64748b" : currentRole ? "#0176d3" : "#991b1b"} />
+                {isLoading && !currentRole ? "Verifying..." : formatRoleLabel(currentRole)}
               </span>
-            ) : (
+            </div>
+
+            {!user && (
               <NavLink
                 to="/login"
                 style={{
@@ -327,12 +478,20 @@ export default function Layout() {
               </NavLink>
             )}
 
-            <div className="avatar small">{userInitial}</div>
+            <button
+              type="button"
+              className="avatar small"
+              onClick={() => user && openChangePasswordModal()}
+              title={user ? `${profile?.full_name || user.email} — Click to Change Password` : undefined}
+              style={{ border: 0, cursor: user ? "pointer" : "default" }}
+            >
+              {userInitial}
+            </button>
           </div>
         </header>
 
         <div className="content">
-          {user && !currentRole && (
+          {user && !isLoading && !currentRole && (
             <div
               style={{
                 padding: "14px 18px",
@@ -402,6 +561,164 @@ export default function Layout() {
           </button>
         </nav>
       </main>
+      {pwdModalOpen && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.55)",
+            display: "grid",
+            placeItems: "center",
+            zIndex: 1000,
+            padding: 16,
+          }}
+          onClick={() => !pwdBusy && setPwdModalOpen(false)}
+        >
+          <div
+            style={{
+              width: "100%",
+              maxWidth: 400,
+              background: "#ffffff",
+              borderRadius: 14,
+              border: "1px solid #e2e8f0",
+              boxShadow: "0 20px 50px rgba(15, 23, 42, 0.22)",
+              padding: 20,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <KeyRound size={18} color="#0176d3" />
+                <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: "#0f172a" }}>Change Password</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPwdModalOpen(false)}
+                disabled={pwdBusy}
+                style={{ background: "transparent", border: 0, cursor: "pointer", padding: 4, color: "#64748b" }}
+                aria-label="Close"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div style={{ fontSize: 12.5, color: "#475569", marginBottom: 14 }}>
+              Account: <b>{user?.email || profile?.full_name}</b>
+            </div>
+
+            {pwdError && (
+              <div
+                style={{
+                  padding: "9px 12px",
+                  marginBottom: 12,
+                  borderRadius: 8,
+                  background: "#fef2f2",
+                  border: "1px solid #fecaca",
+                  color: "#991b1b",
+                  fontSize: 12.5,
+                }}
+              >
+                {pwdError}
+              </div>
+            )}
+
+            {pwdSuccess && (
+              <div
+                style={{
+                  padding: "9px 12px",
+                  marginBottom: 12,
+                  borderRadius: 8,
+                  background: "#f0fdf4",
+                  border: "1px solid #bbf7d0",
+                  color: "#166534",
+                  fontSize: 12.5,
+                }}
+              >
+                {pwdSuccess}
+              </div>
+            )}
+
+            <form onSubmit={handleChangePassword} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div>
+                <label style={{ display: "block", fontSize: 12, fontWeight: 600, color: "#334155", marginBottom: 5 }}>
+                  New Password
+                </label>
+                <div style={{ position: "relative" }}>
+                  <input
+                    type={showNewPwd ? "text" : "password"}
+                    required
+                    minLength={6}
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                    placeholder="Minimum 6 characters"
+                    style={{
+                      width: "100%",
+                      padding: "8px 36px 8px 10px",
+                      border: "1px solid #cbd5e1",
+                      borderRadius: 8,
+                      fontSize: 13,
+                      boxSizing: "border-box",
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPwd((v) => !v)}
+                    style={{
+                      position: "absolute",
+                      right: 8,
+                      top: "50%",
+                      transform: "translateY(-50%)",
+                      background: "transparent",
+                      border: 0,
+                      cursor: "pointer",
+                      color: "#64748b",
+                      padding: 2,
+                    }}
+                  >
+                    {showNewPwd ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label style={{ display: "block", fontSize: 12, fontWeight: 600, color: "#334155", marginBottom: 5 }}>
+                  Confirm New Password
+                </label>
+                <input
+                  type={showNewPwd ? "text" : "password"}
+                  required
+                  minLength={6}
+                  value={confirmPwd}
+                  onChange={(e) => setConfirmPwd(e.target.value)}
+                  placeholder="Re-enter new password"
+                  style={{
+                    width: "100%",
+                    padding: "8px 10px",
+                    border: "1px solid #cbd5e1",
+                    borderRadius: 8,
+                    fontSize: 13,
+                    boxSizing: "border-box",
+                  }}
+                />
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+                <button
+                  type="button"
+                  className="btn outline"
+                  onClick={() => setPwdModalOpen(false)}
+                  disabled={pwdBusy}
+                >
+                  Close
+                </button>
+                <button type="submit" className="btn primary" disabled={pwdBusy || !newPwd || !confirmPwd}>
+                  {pwdBusy ? "Updating..." : "Update Password"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

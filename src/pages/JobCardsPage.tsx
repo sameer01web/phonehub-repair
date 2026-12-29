@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   ClipboardList,
@@ -20,81 +20,33 @@ import {
   Truck,
   Sparkles,
   ShieldCheck,
-  Check,
   Tag,
   Copy,
   Users,
-  ChevronDown,
+  Camera,
+  Trash2,
+  X,
 } from "lucide-react";
 import {
   getJobCards,
   createJobCard,
-  createJobCardWithDevice,
   assignTechnicianToJob,
   updateJobCardStatus,
   getDevices,
   getStaffProfiles,
   isStaffMemberActive,
-  getJobIssuedParts,
   normalizeDeviceStatus,
   formatDeviceStatus,
   updateDevice,
   addDeviceTimelineEvent,
 } from "../lib/repairs";
-import { getSpareParts, issueSparePartFifo } from "../lib/inventory";
+import { getSpareParts } from "../lib/inventory";
+import { getOpenDeviceHandoverMap } from "../lib/deviceHandovers";
 import CustomSelect from "../components/CustomSelect";
+import CameraImeiScanner from "../components/CameraImeiScanner";
+import RepairJobWorkbench, { getJobPhoneMeta, getTechShortName, type WorkbenchSubModal } from "../components/RepairJobWorkbench";
 import { useAuth } from "../lib/auth";
-import type { Job, Device, Part, Profile, StockLedgerEntry, TechnicianSpecialization } from "../lib/types";
-
-const SPECIALIZATION_TASKS: Record<string, string[]> = {
-  "Display specialist": ["Screen & OLED Replacement", "Touch Digitizer Repair", "Display Glass Refurbishment"],
-  "Motherboard specialist": ["IC Reballing & Micro-soldering", "Short Circuit Tracing", "Power Management IC Replacement"],
-  "Software specialist": ["OS Re-flashing & Bootloop Fix", "Firmware Upgrade", "FRP / Account Unlock Diagnostic"],
-  "Camera specialist": ["Rear Camera Module Replacement", "Front Camera / FaceID Repair", "Camera Glass Lens Replacement"],
-  "Hardware specialist": ["Charging Port / Flex Replacement", "Battery Replacement", "Speaker & Earpiece Repair"],
-  "General mobile technician": ["General Hardware Diagnostic", "Full Cleaning & Inspection", "Accessory & Button Repair"],
-};
-
-/**
- * Returns clean short name and initials for technicians
- * e.g., "Sameer Shaikh" -> { shortName: "Sameer S.", fullName: "Sameer Shaikh", initials: "SS" }
- */
-function getTechShortName(techId?: string | null, staffList: Profile[] = [], currentUser?: any): { shortName: string; fullName: string; initials: string } {
-  if (!techId) {
-    return { shortName: "Unassigned", fullName: "Unassigned", initials: "?" };
-  }
-  const tech = staffList.find((s) => s.id === techId);
-  let rawName = tech?.full_name || (techId === currentUser?.id ? (currentUser?.user_metadata?.full_name || currentUser?.email?.split("@")[0] || "Me") : "");
-
-  if (!rawName) {
-    rawName = techId.length > 20 ? "Technician" : techId;
-  }
-
-  // Strip parenthetical roles/specializations, e.g. "sameer shaikh (Software & Flashing)" -> "sameer shaikh"
-  const clean = rawName.replace(/\(.*?\)/g, "").trim();
-  const words = clean.split(/\s+/).filter(Boolean);
-
-  if (words.length === 0) {
-    return { shortName: "Technician", fullName: rawName, initials: "TC" };
-  }
-
-  const cap = (w: string) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
-
-  let initials = "";
-  let shortName = "";
-
-  if (words.length === 1) {
-    shortName = cap(words[0]);
-    initials = words[0].slice(0, 2).toUpperCase();
-  } else {
-    const first = cap(words[0]);
-    const lastInitial = words[words.length - 1].charAt(0).toUpperCase();
-    shortName = `${first} ${lastInitial}.`;
-    initials = `${words[0].charAt(0)}${words[words.length - 1].charAt(0)}`.toUpperCase();
-  }
-
-  return { shortName, fullName: clean, initials };
-}
+import type { Job, Device, Part, Profile } from "../lib/types";
 
 /**
  * Robust extractor for device initial problem/fault across all schema iterations
@@ -115,11 +67,103 @@ function extractDeviceIssue(dev?: Device | null): string {
   return "";
 }
 
+function buildActiveJobMap(jobList: Job[]): Record<string, Job> {
+  const map: Record<string, Job> = {};
+  for (const j of jobList) {
+    if (!j.device_id) continue;
+    const st = (j.status || "").toLowerCase();
+    if (!["completed", "cancelled", "delivered"].includes(st)) {
+      if (!map[j.device_id]) {
+        map[j.device_id] = j;
+      }
+    }
+  }
+  return map;
+}
+
+function getShopDeviceIneligibilityReason(
+  d: Device,
+  openHandoverMap: Record<string, string>,
+  activeJobMap?: Record<string, Job>
+): string | null {
+  if ((d.custody_location || "owner_main") !== "workshop") {
+    return `${d.brand} ${d.model} is currently in Owner Main Inventory. Complete Owner → Manager Email OTP handover first.`;
+  }
+  if (openHandoverMap[d.id]) {
+    return `${d.brand} ${d.model} is currently locked in open handover batch ${openHandoverMap[d.id]}.`;
+  }
+  const activeJob = activeJobMap?.[d.id];
+  if (activeJob) {
+    const hasTech = Boolean(
+      (activeJob as any).assigned_technician_id ||
+        (activeJob as any).technician_id ||
+        (activeJob.assignments && activeJob.assignments.length > 0)
+    );
+    return `${d.brand} ${d.model} already has an active Job Card (#${activeJob.job_number}${
+      hasTech ? " — Technician Assigned" : ""
+    }).`;
+  }
+  const raw = (d.status || "").toLowerCase().trim();
+  const norm = normalizeDeviceStatus(d.status);
+  if (norm === "received" || raw === "received" || raw === "intake") {
+    return `${d.brand} ${d.model} has not completed QC 1 yet. Run QC 1 (After Load) first.`;
+  }
+  if (
+    ["ready_for_sale", "completed", "delivered", "sold", "scrapped"].includes(raw) ||
+    ["ready_for_sale", "sold", "scrapped"].includes(norm)
+  ) {
+    return `${d.brand} ${d.model} has status "${formatDeviceStatus(d.status)}" and is not eligible for a Repair Job Card.`;
+  }
+  return null;
+}
+
+function isEligibleWorkshopDeviceForJob(
+  d: Device,
+  openHandoverMap: Record<string, string>,
+  activeJobMap?: Record<string, Job>
+): boolean {
+  return getShopDeviceIneligibilityReason(d, openHandoverMap, activeJobMap) === null;
+}
+
 export default function JobCardsPage() {
-  const [searchParams] = useSearchParams();
-  const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { user, role } = useAuth();
+  const [myRepairsOnly, setMyRepairsOnly] = useState(false);
+  const [receivedFromTechMap, setReceivedFromTechMap] = useState<Record<string, boolean>>({});
+
+  const isJobTechReceived = (jobId: string) => {
+    if (receivedFromTechMap[jobId]) return true;
+    try {
+      return localStorage.getItem(`phonehub_tech_received_${jobId}`) === "1";
+    } catch {
+      return false;
+    }
+  };
+
+  const markJobTechReceived = (jobId: string) => {
+    try {
+      localStorage.setItem(`phonehub_tech_received_${jobId}`, "1");
+    } catch {
+      // ignore
+    }
+    setReceivedFromTechMap((prev) => ({ ...prev, [jobId]: true }));
+    window.dispatchEvent(new CustomEvent("ph_tech_received_changed", { detail: { jobId } }));
+  };
+
+  useEffect(() => {
+    const syncHandler = (e: Event) => {
+      const jobId = (e as CustomEvent)?.detail?.jobId;
+      if (jobId) {
+        setReceivedFromTechMap((prev) => ({ ...prev, [jobId]: true }));
+      }
+    };
+    window.addEventListener("ph_tech_received_changed", syncHandler);
+    return () => window.removeEventListener("ph_tech_received_changed", syncHandler);
+  }, []);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [devices, setDevices] = useState<Device[]>([]);
+  const [allShopDevices, setAllShopDevices] = useState<Device[]>([]);
+  const [openHandoverMap, setOpenHandoverMap] = useState<Record<string, string>>({});
   const [parts, setParts] = useState<Part[]>([]);
   const [staffList, setStaffList] = useState<Profile[]>([]);
   const [loading, setLoading] = useState(true);
@@ -131,52 +175,62 @@ export default function JobCardsPage() {
   const [success, setSuccess] = useState<string | null>(null);
 
   useEffect(() => {
+    if (role === "technician") {
+      setMyRepairsOnly(true);
+    }
+  }, [role]);
+
+  useEffect(() => {
     const s = searchParams.get("status");
     if (s) setStatusFilter(s);
     const p = searchParams.get("priority");
     if (p) setPriorityFilter(p);
   }, [searchParams]);
 
+  // Watch for ?new=true query param to open add job modal
+  useEffect(() => {
+    const isNew = searchParams.get("new") === "true";
+    if (isNew) {
+      setShowAddJob(true);
+      // Clean up the URL without triggering navigation
+      const params = new URLSearchParams(searchParams);
+      params.delete("new");
+      setSearchParams(params, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
+
   // Modals
   const [showAddJob, setShowAddJob] = useState(false);
-  const [showAssignTech, setShowAssignTech] = useState(false);
-  const [showIssuePart, setShowIssuePart] = useState(false);
-  const [selectedJob, setSelectedJob] = useState<Job | null>(null);
+  const [workbenchJobId, setWorkbenchJobId] = useState<string | null>(null);
+  const [workbenchSubModal, setWorkbenchSubModal] = useState<WorkbenchSubModal>("none");
 
-  // View Details Modal
-  const [viewJob, setViewJob] = useState<Job | null>(null);
-  const [viewIssuedParts, setViewIssuedParts] = useState<StockLedgerEntry[]>([]);
-  const [loadingParts, setLoadingParts] = useState(false);
-
-  // Create Job Form State
-  const [intakeMode, setIntakeMode] = useState<"new_phone" | "existing_phone">("new_phone");
-  const [brand, setBrand] = useState("");
-  const [model, setModel] = useState("");
-  const [imei, setImei] = useState("");
-  const [color, setColor] = useState("Black");
-  const [storage, setStorage] = useState("128GB");
-  const [condition, setCondition] = useState("Good");
+  // Create Job Form State (Shop Phone Workshop only; Customer phones are managed on /customers)
   const [existingDeviceId, setExistingDeviceId] = useState("");
+  const [shopLookupQuery, setShopLookupQuery] = useState("");
+  const [shopLookupError, setShopLookupError] = useState<string | null>(null);
+  const [shopLookupNotice, setShopLookupNotice] = useState<string | null>(null);
+  const [matchedShopCandidates, setMatchedShopCandidates] = useState<Device[]>([]);
+  const [queuedDevices, setQueuedDevices] = useState<Array<{ device: Device; complaint: string }>>([]);
+  const [modalCameraOpen, setModalCameraOpen] = useState(false);
+  const shopLookupInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (showAddJob) {
+      const t = window.setTimeout(() => {
+        shopLookupInputRef.current?.focus();
+      }, 50);
+      return () => window.clearTimeout(t);
+    }
+  }, [showAddJob]);
 
   const [title, setTitle] = useState("");
   const [complaint, setComplaint] = useState("");
   const [diagnosis, setDiagnosis] = useState("");
   const [priority, setPriority] = useState("Normal");
   const [estimatedCost, setEstimatedCost] = useState("0");
-  const [internalNotes, setInternalNotes] = useState("");
   const [initialTechId, setInitialTechId] = useState("");
   const [initialTask, setInitialTask] = useState("Screen & Touch Replacement");
-  const [initialLaborCost, setInitialLaborCost] = useState("400");
-
-  // Assign Technician Form
-  const [assignTechId, setAssignTechId] = useState("");
-  const [selectedSpec, setSelectedSpec] = useState<string>("Display specialist");
-  const [taskName, setTaskName] = useState("Screen & OLED Replacement");
-  const [laborCost, setLaborCost] = useState("0");
-
-  // Issue Part Form
-  const [partId, setPartId] = useState("");
-  const [partQty, setPartQty] = useState("1");
+  const [initialLaborCost, setInitialLaborCost] = useState("0");
 
   const [submitting, setSubmitting] = useState(false);
 
@@ -184,19 +238,20 @@ export default function JobCardsPage() {
     setLoading(true);
     setError(null);
     try {
-      const [jobList, devList, partList, staff] = await Promise.all([
+      const [jobList, devList, partList, staff, openMap] = await Promise.all([
         getJobCards(),
         getDevices(),
         getSpareParts(),
         getStaffProfiles(),
+        getOpenDeviceHandoverMap().catch(() => ({} as Record<string, string>)),
       ]);
-      setJobs(jobList);
-      setDevices(
-        devList.filter((d) => {
-          const st = normalizeDeviceStatus(d.status);
-          return st !== "scrapped";
-        })
-      );
+      // Strict separation: Repair Job Cards page shows shop-owned workshop phones only.
+      const shopJobs = jobList.filter((j) => !j.is_customer_job && !j.customer_job_id);
+      const activeMap = buildActiveJobMap(shopJobs);
+      setJobs(shopJobs);
+      setOpenHandoverMap(openMap);
+      setAllShopDevices(devList);
+      setDevices(devList.filter((d) => isEligibleWorkshopDeviceForJob(d, openMap, activeMap)));
       setParts(partList);
       setStaffList(staff);
     } catch (err: any) {
@@ -210,76 +265,269 @@ export default function JobCardsPage() {
     loadData();
   }, []);
 
+  useEffect(() => {
+    const devId = searchParams.get("deviceId");
+    if (devId && devices.length > 0) {
+      const match = devices.find((d) => d.id === devId);
+      if (match) {
+        setShowAddJob(true);
+        setExistingDeviceId(match.id);
+        setShopLookupQuery(match.imei1 || match.imei || match.barcode_code || "");
+        setComplaint(extractDeviceIssue(match));
+      }
+    }
+    const jobId = searchParams.get("jobId");
+    if (jobId && jobs.length > 0) {
+      const matchJob = jobs.find((j) => j.id === jobId);
+      if (matchJob) {
+        setWorkbenchSubModal("none");
+        setWorkbenchJobId(matchJob.id);
+        const next = new URLSearchParams(searchParams);
+        next.delete("jobId");
+        setSearchParams(next, { replace: true });
+      }
+    }
+  }, [searchParams, devices, jobs, setSearchParams]);
+
+  const activeJobMap = useMemo(() => buildActiveJobMap(jobs), [jobs]);
+
+  const workbenchJob = useMemo(
+    () => jobs.find((j) => j.id === workbenchJobId) || null,
+    [jobs, workbenchJobId]
+  );
+
+  function selectShopDeviceForModal(dev: Device, fromScan = false) {
+    const problem = extractDeviceIssue(dev);
+    if (fromScan || queuedDevices.length > 0) {
+      setShopLookupError(null);
+      setMatchedShopCandidates([]);
+      setShopLookupQuery("");
+
+      const alreadyInQueue = queuedDevices.some((q) => q.device.id === dev.id);
+      if (alreadyInQueue) {
+        setShopLookupNotice(null);
+        setShopLookupError(
+          `Already added: ${dev.brand} ${dev.model} (${dev.imei1 || dev.imei || dev.barcode_code || "N/A"})`
+        );
+        shopLookupInputRef.current?.focus();
+        return;
+      }
+
+      const nextList: Array<{ device: Device; complaint: string }> = [];
+      if (existingDeviceId && existingDeviceId !== dev.id) {
+        const prevDev = devices.find((d) => d.id === existingDeviceId);
+        if (prevDev) {
+          nextList.push({
+            device: prevDev,
+            complaint: complaint.trim() || extractDeviceIssue(prevDev),
+          });
+        }
+      }
+      nextList.push(...queuedDevices, { device: dev, complaint: problem });
+
+      setQueuedDevices(nextList);
+      setExistingDeviceId("");
+      setComplaint("");
+      setShopLookupNotice(
+        `Added (#${nextList.length}): ${dev.brand} ${dev.model} · ${dev.imei1 || dev.imei || dev.barcode_code || ""}`
+      );
+      shopLookupInputRef.current?.focus();
+      return;
+    }
+
+    setExistingDeviceId(dev.id);
+    setShopLookupQuery(dev.imei1 || dev.imei || dev.barcode_code || "");
+    setShopLookupError(null);
+    setShopLookupNotice(null);
+    setMatchedShopCandidates([]);
+    setComplaint(problem);
+  }
+
+  function lookupShopPhone(rawInput?: string, fromScan = true) {
+    const q = (rawInput ?? shopLookupQuery).trim().toLowerCase();
+    if (!q) {
+      setShopLookupNotice(null);
+      setShopLookupError("Enter an IMEI number or scan the phone barcode.");
+      setMatchedShopCandidates([]);
+      return;
+    }
+
+    const exactMatches = allShopDevices.filter((d) => {
+      const candidates = [d.imei, d.imei1, d.barcode_code, d.serial_number]
+        .map((v) => (v || "").trim().toLowerCase())
+        .filter(Boolean);
+      return candidates.includes(q);
+    });
+
+    if (exactMatches.length > 0) {
+      const firstEligible = exactMatches.find((d) =>
+        isEligibleWorkshopDeviceForJob(d, openHandoverMap, activeJobMap)
+      );
+      if (firstEligible) {
+        selectShopDeviceForModal(firstEligible, fromScan);
+        return;
+      }
+      setMatchedShopCandidates([]);
+      setShopLookupNotice(null);
+      setShopLookupQuery("");
+      setShopLookupError(
+        getShopDeviceIneligibilityReason(exactMatches[0], openHandoverMap, activeJobMap) ||
+          "Handset is not eligible for a Repair Job Card."
+      );
+      shopLookupInputRef.current?.focus();
+      return;
+    }
+
+    const partialMatches = allShopDevices.filter((d) => {
+      const haystack = [d.imei, d.imei1, d.barcode_code, d.serial_number, `${d.brand} ${d.model}`]
+        .map((v) => (v || "").toLowerCase())
+        .join(" ");
+      return haystack.includes(q);
+    });
+
+    const eligiblePartials = partialMatches.filter((d) =>
+      isEligibleWorkshopDeviceForJob(d, openHandoverMap, activeJobMap)
+    );
+
+    if (eligiblePartials.length === 1) {
+      selectShopDeviceForModal(eligiblePartials[0], fromScan);
+      return;
+    }
+    if (eligiblePartials.length > 1) {
+      setMatchedShopCandidates(eligiblePartials.slice(0, 8));
+      setShopLookupError(null);
+      setShopLookupNotice(null);
+      return;
+    }
+    if (partialMatches.length > 0) {
+      setMatchedShopCandidates([]);
+      setShopLookupError(
+        getShopDeviceIneligibilityReason(partialMatches[0], openHandoverMap, activeJobMap) ||
+          "Matched phone is not awaiting repair in Workshop custody."
+      );
+      return;
+    }
+
+    setMatchedShopCandidates([]);
+    setShopLookupError(`No registered shop phone found matching "${(rawInput ?? shopLookupQuery).trim()}".`);
+  }
+
   async function handleOpenAddJob() {
     setShowAddJob(true);
-    setIntakeMode("new_phone");
-    setBrand("");
-    setModel("");
-    setImei("");
-    setColor("Black");
-    setStorage("128GB");
-    setCondition("Good");
     setExistingDeviceId("");
+    setShopLookupQuery("");
+    setShopLookupError(null);
+    setShopLookupNotice(null);
+    setMatchedShopCandidates([]);
+    setQueuedDevices([]);
+    setModalCameraOpen(false);
     setTitle("");
     setComplaint("");
     setDiagnosis("");
     setPriority("Normal");
     setEstimatedCost("0");
-    setInternalNotes("");
     setInitialTechId(staffList.find((s) => s.role === "technician")?.id || "");
     setInitialTask("General Hardware Diagnostic");
     setInitialLaborCost("350");
   }
 
-  async function handleCreateJob(e: React.FormEvent) {
-    e.preventDefault();
+  async function handleCreateJob(e?: React.FormEvent) {
+    e?.preventDefault();
     setSubmitting(true);
     setError(null);
     try {
-      if (intakeMode === "new_phone") {
-        if (!brand.trim() || !model.trim()) {
-          throw new Error("Please enter phone brand and model for intake.");
+      // Multi-phone bulk creation flow
+      if (queuedDevices.length > 0) {
+        for (const item of queuedDevices) {
+          if (!isEligibleWorkshopDeviceForJob(item.device, openHandoverMap, activeJobMap)) {
+            throw new Error(
+              `${item.device.brand} ${item.device.model} (${item.device.imei1 || item.device.imei || "N/A"}) is no longer eligible for a Repair Job Card.`
+            );
+          }
+          if (!item.complaint.trim()) {
+            throw new Error(
+              `Please enter Reported Issue for ${item.device.brand} ${item.device.model} (${item.device.imei1 || item.device.imei || "N/A"}).`
+            );
+          }
         }
-        await createJobCardWithDevice({
-          brand: brand.trim(),
-          model: model.trim(),
-          imei: imei.trim() || null,
-          color: color.trim() || "Black",
-          condition: condition.trim() || "Good",
-          complaint: complaint.trim() || title.trim() || "General repair request",
-          diagnosis: diagnosis.trim() || null,
-          priority,
-          estimated_cost: Number(estimatedCost || 0),
-          internal_notes: `[Storage: ${storage}] ${internalNotes.trim()}`.trim(),
-          technician_id: initialTechId || null,
-          task_name: initialTask.trim() || "Repair & Diagnostics",
-          labor_cost: Number(initialLaborCost || 0),
-        });
-        setSuccess(`New repair job card created for ${brand} ${model}.`);
-      } else {
-        if (!existingDeviceId) {
-          throw new Error("Please choose an existing handset.");
+
+        let createdCount = 0;
+        for (const item of queuedDevices) {
+          const issueText = item.complaint.trim();
+          const job = await createJobCard({
+            device_id: item.device.id,
+            title: `Repair: ${issueText.slice(0, 30)}`,
+            complaint: issueText,
+            diagnosis: diagnosis.trim() || undefined,
+            priority,
+            estimated_cost: Number(estimatedCost || 0),
+          });
+          if (initialTechId) {
+            try {
+              await assignTechnicianToJob(
+                job.id,
+                initialTechId,
+                initialTask.trim() || "Repair Task",
+                Number(initialLaborCost || 0)
+              );
+            } catch (assignErr: any) {
+              console.warn("Initial tech assign warning:", assignErr?.message);
+            }
+          }
+          createdCount += 1;
         }
-        const job = await createJobCard({
-          device_id: existingDeviceId,
-          title: title.trim() || `Repair: ${complaint.slice(0, 30)}`,
-          complaint: complaint.trim() || undefined,
-          diagnosis: diagnosis.trim() || undefined,
-          priority,
-          estimated_cost: Number(estimatedCost || 0),
-        });
-        if (initialTechId) {
+
+        setShowAddJob(false);
+        setQueuedDevices([]);
+        setExistingDeviceId("");
+        setShopLookupQuery("");
+        setShopLookupNotice(null);
+        setComplaint("");
+        setDiagnosis("");
+        setSuccess(
+          `Opened ${createdCount} repair job card(s)${
+            initialTechId ? " and assigned to technician" : ""
+          }.`
+        );
+        setTimeout(() => setSuccess(null), 4000);
+        await loadData();
+        return;
+      }
+
+      if (!existingDeviceId) {
+        throw new Error("Please choose an existing workshop handset.");
+      }
+      const targetDev = devices.find((d) => d.id === existingDeviceId);
+      if (!targetDev || !isEligibleWorkshopDeviceForJob(targetDev, openHandoverMap, activeJobMap)) {
+        throw new Error(
+          "Only shop-owned devices currently handed over to Workshop (not Ready for Handover / open handover batch) can receive a Repair Job Card."
+        );
+      }
+      const job = await createJobCard({
+        device_id: existingDeviceId,
+        title: title.trim() || `Repair: ${complaint.slice(0, 30)}`,
+        complaint: complaint.trim() || undefined,
+        diagnosis: diagnosis.trim() || undefined,
+        priority,
+        estimated_cost: Number(estimatedCost || 0),
+      });
+      if (initialTechId) {
+        try {
           await assignTechnicianToJob(
             job.id,
             initialTechId,
             initialTask.trim() || "Repair Task",
             Number(initialLaborCost || 0)
           );
+        } catch (assignErr: any) {
+          console.warn("Initial tech assign warning:", assignErr?.message);
         }
-        setSuccess("Job card opened and handset moved to repair status.");
       }
-
       setShowAddJob(false);
+      setExistingDeviceId("");
+      setComplaint("");
+      setDiagnosis("");
+      setSuccess("Job card opened and handset moved to repair status.");
       setTimeout(() => setSuccess(null), 4000);
       await loadData();
     } catch (err: any) {
@@ -289,74 +537,11 @@ export default function JobCardsPage() {
     }
   }
 
-  async function handleAssignTech(e: React.FormEvent) {
-    e.preventDefault();
-    if (!selectedJob) return;
-    setSubmitting(true);
-    setError(null);
-    try {
-      await assignTechnicianToJob(
-        selectedJob.id,
-        assignTechId || user?.id || "00000000-0000-0000-0000-000000000000",
-        `[${selectedSpec}] ${taskName.trim()}`,
-        Number(laborCost || 0)
-      );
-      setShowAssignTech(false);
-      setSuccess(`Task "${taskName}" assigned to technician.`);
-      setTimeout(() => setSuccess(null), 4000);
-      await loadData();
-    } catch (err: any) {
-      setError(err?.message || "Failed to assign technician");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function handleIssuePart(e: React.FormEvent) {
-    e.preventDefault();
-    if (!selectedJob) return;
-    if (!partId) {
-      setError("Please select a spare part from the catalogue.");
-      return;
-    }
-    const selectedPart = parts.find((p) => p.id === partId);
-    const qty = Number(partQty || 1);
-    if (qty <= 0) {
-      setError("Quantity to deduct must be at least 1.");
-      return;
-    }
-    const availableStock = Number(selectedPart?.quantity ?? selectedPart?.current_stock ?? 0);
-    if (qty > availableStock) {
-      setError(`Insufficient stock: Only ${availableStock} units available for ${selectedPart?.name || 'this part'}.`);
-      return;
-    }
-
-    setSubmitting(true);
-    setError(null);
-    try {
-      const res = await issueSparePartFifo(partId, qty, selectedJob.id);
-      setShowIssuePart(false);
-      setSuccess(`Issued ${qty} unit(s) of ${selectedPart?.name || 'part'} via FIFO. ₹${Number(res.total_fifo_cost || 0).toLocaleString("en-IN")} allocated to Job #${selectedJob.job_number}.`);
-      setTimeout(() => setSuccess(null), 5000);
-      await loadData();
-      const partsIssued = await getJobIssuedParts(selectedJob.id);
-      setViewIssuedParts(partsIssued);
-      if (viewJob && viewJob.id === selectedJob.id) {
-        const partsCost = partsIssued.reduce((sum, p) => sum + (Number(p.quantity || 0) * Number(p.unit_cost || 0)), 0);
-        setViewJob((prev) => prev ? { ...prev, actual_parts_cost: partsCost } : null);
-      }
-    } catch (err: any) {
-      setError(err?.message || "Failed to issue spare part");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
   // Step-by-Step Transition Handler
   async function handleStatusChange(jobId: string, newStatus: string) {
     setError(null);
+    const targetJob = jobs.find((j) => j.id === jobId);
     const prevJobs = [...jobs];
-    // Optimistically update UI so dropdown & badge change instantly
     setJobs((current) =>
       current.map((j) => (j.id === jobId ? { ...j, status: newStatus } : j))
     );
@@ -364,8 +549,6 @@ export default function JobCardsPage() {
     try {
       await updateJobCardStatus(jobId, newStatus);
 
-      // If status is completed or in_progress, synchronize device status
-      const targetJob = jobs.find((j) => j.id === jobId);
       if (targetJob?.device_id) {
         try {
           if (newStatus === "completed") {
@@ -393,7 +576,7 @@ export default function JobCardsPage() {
     }
   }
 
-  // Deliver Phone Handler
+  // Deliver Phone Handler (Shop-owned devices only)
   async function handleDeliverPhone(job: Job) {
     if (!window.confirm(`Mark handset ${job.device?.brand} ${job.device?.model} as DELIVERED to owner?`)) {
       return;
@@ -407,28 +590,20 @@ export default function JobCardsPage() {
           job.device_id,
           "delivery",
           "Handset Delivered / Released",
-          `Repaired handset successfully delivered to customer. Total cost: ₹${job.actual_labor_cost + (job.estimated_cost || 0)}.`
+          `Repaired handset marked completed for Owner return. Total cost: ₹${job.actual_labor_cost + (job.estimated_cost || 0)}.`
         );
       }
-      setSuccess(`Job #${job.job_number} marked Delivered & Completed.`);
+      setSuccess(`Job #${job.job_number} marked Completed.`);
       setTimeout(() => setSuccess(null), 4000);
       await loadData();
     } catch (err: any) {
-      setError(err?.message || "Failed to deliver handset");
+      setError(err?.message || "Failed to complete handset");
     }
   }
 
-  async function handleOpenDetails(job: Job) {
-    setViewJob(job);
-    setLoadingParts(true);
-    try {
-      const partsIssued = await getJobIssuedParts(job.id);
-      setViewIssuedParts(partsIssued);
-    } catch {
-      setViewIssuedParts([]);
-    } finally {
-      setLoadingParts(false);
-    }
+  function handleOpenDetails(job: Job) {
+    setWorkbenchSubModal("none");
+    setWorkbenchJobId(job.id);
   }
 
   // Filter jobs across Search, Status, Priority, Technician
@@ -450,26 +625,32 @@ export default function JobCardsPage() {
       if (priorityFilter !== "all" && j.priority?.toLowerCase() !== priorityFilter.toLowerCase()) {
         return false;
       }
-      // Tech filter
-      if (techFilter !== "all") {
+      // Tech filter (or Technician "My Repairs Only" toggle)
+      if (myRepairsOnly && user?.id) {
+        const isMine = j.assignments?.some((a) => a.technician_id === user.id);
+        if (!isMine) return false;
+      } else if (techFilter !== "all") {
         const hasTech = j.assignments?.some((a) => a.technician_id === techFilter);
         if (!hasTech) return false;
       }
       // Search
       if (search.trim()) {
         const q = search.toLowerCase();
+        const meta = getJobPhoneMeta(j);
         const jobNum = String(j.job_number || "").toLowerCase();
-        const brandStr = (j.device?.brand || "").toLowerCase();
-        const modelStr = (j.device?.model || "").toLowerCase();
-        const imeiStr = (j.device?.imei1 || j.device?.imei || "").toLowerCase();
+        const brandStr = meta.brandModel.toLowerCase();
+        const imeiStr = meta.imei.toLowerCase();
+        const badgeStr = (meta.badgeCode || "").toLowerCase();
+        const custStr = (meta.customerLabel || "").toLowerCase();
         const complaintStr = (j.complaint || "").toLowerCase();
         const diagStr = (j.diagnosis || "").toLowerCase();
         const titleStr = (j.title || "").toLowerCase();
         return (
           jobNum.includes(q) ||
           brandStr.includes(q) ||
-          modelStr.includes(q) ||
           imeiStr.includes(q) ||
+          badgeStr.includes(q) ||
+          custStr.includes(q) ||
           complaintStr.includes(q) ||
           diagStr.includes(q) ||
           titleStr.includes(q)
@@ -477,7 +658,50 @@ export default function JobCardsPage() {
       }
       return true;
     });
-  }, [jobs, statusFilter, search, priorityFilter, techFilter]);
+  }, [jobs, statusFilter, search, priorityFilter, techFilter, myRepairsOnly, user?.id]);
+
+  // Auto-created / open Job Cards that have 0 assigned technicians yet
+  const unassignedJobs = useMemo(
+    () =>
+      jobs.filter(
+        (j) =>
+          !j.is_customer_job &&
+          !["completed", "cancelled", "delivered"].includes((j.status || "").toLowerCase()) &&
+          (!j.assignments || j.assignments.length === 0)
+      ),
+    [jobs]
+  );
+
+  // Devices in workshop waiting for Manager to assign a Technician (from QC 1 / Handover)
+  const devicesNeedingTechAssignment = useMemo(() => {
+    const activeJobDeviceIds = new Set(
+      jobs
+        .filter((j) => j.device_id && !["completed", "cancelled", "delivered"].includes((j.status || "").toLowerCase()))
+        .map((j) => j.device_id!)
+    );
+    return devices
+      .filter((d) => !activeJobDeviceIds.has(d.id))
+      .sort((a, b) => {
+        const aScore = a.initial_issue || (a.status || "").toLowerCase() === "in_repair" ? 1 : 0;
+        const bScore = b.initial_issue || (b.status || "").toLowerCase() === "in_repair" ? 1 : 0;
+        return bScore - aScore;
+      });
+  }, [devices, jobs]);
+
+  function openAssignFromQueue(dev: Device) {
+    setShowAddJob(true);
+    selectShopDeviceForModal(dev);
+    setTitle("");
+    setDiagnosis("");
+    setPriority("Normal");
+    setEstimatedCost("0");
+    const activeTechs = staffList.filter(
+      (s) => s.role === "technician" && isStaffMemberActive(s)
+    );
+    if (activeTechs.length > 0 && !initialTechId) {
+      setInitialTechId(activeTechs[0].id);
+    }
+  }
 
   // Overall Repair Metrics
   const totalJobs = jobs.length;
@@ -489,12 +713,8 @@ export default function JobCardsPage() {
   return (
     <>
       <div className="page-head">
-        <div>
-          <div className="eyebrow">WORKSHOP & REPAIRS</div>
-          <h1>Repair Job Cards & Bench Workflow</h1>
-          <p>
-            Track repair tickets across full lifecycle: Received → Assigned → In Repair → QC Testing → Completed → Delivered.
-          </p>
+        <div style={{ minWidth: 0, maxWidth: "100%" }}>
+          <div className="eyebrow" style={{ margin: 0 }}>Repair Job Cards &amp; Bench Workflow</div>
         </div>
         <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
           <button className="primary-btn" onClick={handleOpenAddJob}>
@@ -511,7 +731,7 @@ export default function JobCardsPage() {
       )}
 
       {/* Repair Workflow Pulse Stats (Interactive / Clickable Filter Cards) */}
-      <div className="responsive-grid-5" style={{ marginBottom: "16px" }}>
+      <div className="responsive-grid-5 devices-stats-grid" style={{ marginBottom: "16px" }}>
         <div
           onClick={() => setStatusFilter("all")}
           className={`stat-card clickable ${statusFilter === "all" ? "active" : ""}`}
@@ -544,7 +764,7 @@ export default function JobCardsPage() {
           onClick={() => setStatusFilter(statusFilter === "in_progress" ? "all" : "in_progress")}
           className={`stat-card clickable ${statusFilter === "in_progress" ? "active" : ""}`}
           style={{ cursor: "pointer", position: "relative" }}
-          title="Click to filter active repairs on technician bench"
+          title="Click to filter active repairs"
         >
           <div className="stat-icon Orange"><Wrench size={20} /></div>
           <div>
@@ -582,6 +802,134 @@ export default function JobCardsPage() {
           </div>
         </div>
       </div>
+
+      {/* QC 1 / Workshop Queue: Needs Technician Assignment */}
+      {(unassignedJobs.length > 0 || devicesNeedingTechAssignment.length > 0) && role !== "technician" && (
+        <div
+          className="panel"
+          style={{
+            marginBottom: "16px",
+            border: "1.5px solid #f59e0b",
+            background: "#fffbeb",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+              gap: "8px",
+              marginBottom: "10px",
+            }}
+          >
+            <div>
+              <b style={{ fontSize: "13.5px", color: "#92400e" }}>
+                Needs Technician Assignment ({unassignedJobs.length + devicesNeedingTechAssignment.length})
+              </b>
+              <div style={{ fontSize: "11.5px", color: "#78350f" }}>
+                Job cards / phones from QC 1 waiting for Manager to assign a Technician.
+              </div>
+            </div>
+          </div>
+          <div style={{ display: "grid", gap: "8px" }}>
+            {unassignedJobs.slice(0, 8).map((j) => {
+              const meta = getJobPhoneMeta(j);
+              return (
+                <div
+                  key={`job-${j.id}`}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "10px",
+                    flexWrap: "wrap",
+                    padding: "8px 12px",
+                    background: "#ffffff",
+                    border: "1px solid #fde68a",
+                    borderRadius: "8px",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                    <code style={{ fontSize: "11px", color: "#0176d3", fontWeight: 700 }}>
+                      #{j.job_number}
+                    </code>
+                    <b style={{ fontSize: "12.5px", color: "#0f172a" }}>
+                      {meta.brandModel}
+                    </b>
+                    <span
+                      className="tag"
+                      style={{ background: "#fef2f2", color: "#b91c1c", fontWeight: 700, fontSize: "11px" }}
+                    >
+                      Defects: {j.complaint || j.title}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    style={{ padding: "5px 12px", fontSize: "11.5px" }}
+                    onClick={() => {
+                      setWorkbenchSubModal("assign_tech");
+                      setWorkbenchJobId(j.id);
+                    }}
+                  >
+                    + Assign Tech
+                  </button>
+                </div>
+              );
+            })}
+            {devicesNeedingTechAssignment.slice(0, 8).map((d) => {
+              const issue = extractDeviceIssue(d);
+              return (
+                <div
+                  key={d.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "10px",
+                    flexWrap: "wrap",
+                    padding: "8px 12px",
+                    background: "#ffffff",
+                    border: "1px solid #fde68a",
+                    borderRadius: "8px",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                    <b style={{ fontSize: "12.5px", color: "#0f172a" }}>
+                      {d.brand} {d.model}
+                    </b>
+                    <code style={{ fontSize: "11px" }}>{d.barcode_code || d.imei1 || d.imei || d.id.slice(0, 8)}</code>
+                    {issue ? (
+                      <span
+                        className="tag"
+                        style={{ background: "#fef2f2", color: "#b91c1c", fontWeight: 700, fontSize: "11px" }}
+                      >
+                        Defects: {issue}
+                      </span>
+                    ) : (
+                      <span className="tag" style={{ fontSize: "11px" }}>No defect note</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    style={{ padding: "5px 12px", fontSize: "11.5px" }}
+                    onClick={() => openAssignFromQueue(d)}
+                  >
+                    + Assign Tech
+                  </button>
+                </div>
+              );
+            })}
+            {devicesNeedingTechAssignment.length > 8 && (
+              <div style={{ fontSize: "11.5px", color: "#92400e", fontWeight: 600 }}>
+                + {devicesNeedingTechAssignment.length - 8} more waiting — use "Open Repair Job Card" above to search any phone.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="panel">
         <div className="jobs-toolbar-single-row">
@@ -648,6 +996,19 @@ export default function JobCardsPage() {
             minWidth="150px"
           />
 
+          {/* Technician "My Repairs" Quick Toggle */}
+          {user?.id && (
+            <button
+              type="button"
+              className={myRepairsOnly ? "primary-btn" : "secondary-btn"}
+              style={{ padding: "6px 12px", fontSize: "12px", whiteSpace: "nowrap" }}
+              onClick={() => setMyRepairsOnly((prev) => !prev)}
+              title="Show only repair jobs assigned to you"
+            >
+              {myRepairsOnly ? "✓ My Repairs Only" : "My Repairs"}
+            </button>
+          )}
+
           {/* Refresh Action Button */}
           <button className="icon-btn jobs-refresh-btn" onClick={loadData} title="Refresh">
             <RefreshCw size={15} />
@@ -668,7 +1029,7 @@ export default function JobCardsPage() {
                 <th>Phone Model & IMEI</th>
                 <th>Reported Problem / Diagnosis</th>
                 <th>Priority</th>
-                <th>Status & Workflow</th>
+                <th>Status</th>
                 <th>Quick Actions</th>
                 <th>Details</th>
               </tr>
@@ -691,6 +1052,7 @@ export default function JobCardsPage() {
                   const isQc = j.status === "qc_pending";
                   const isAssigned = j.status === "assigned";
                   const isReceived = j.status === "received";
+                  const meta = getJobPhoneMeta(j);
 
                   return (
                     <tr key={j.id}>
@@ -698,16 +1060,38 @@ export default function JobCardsPage() {
                         <b style={{ color: "#0176d3", fontSize: "13px" }}>
                           <code>#{j.job_number || j.id.slice(0, 6)}</code>
                         </b>
+                        {meta.badgeCode && (
+                          <div style={{ marginTop: "2px" }}>
+                            <span
+                              style={{
+                                fontSize: "9.5px",
+                                fontWeight: 700,
+                                padding: "1px 5px",
+                                borderRadius: "4px",
+                                background: meta.isCustomer ? "#ede9fe" : "#e0f2fe",
+                                color: meta.isCustomer ? "#6d28d9" : "#0369a1",
+                              }}
+                            >
+                              {meta.badgeCode}
+                            </span>
+                          </div>
+                        )}
                         <div style={{ fontSize: "10px", color: "#8291a5" }}>
                           {new Date(j.created_at).toLocaleDateString("en-IN")}
                         </div>
                       </td>
 
                       <td>
-                        <b>{j.device?.brand} {j.device?.model}</b>
+                        <b>{meta.brandModel}</b>
                         <div style={{ fontSize: "11px", color: "#64748b" }}>
-                          IMEI: <code>{j.device?.imei1 || "N/A"}</code>
+                          IMEI: <code>{meta.imei}</code>
                         </div>
+                        {meta.isCustomer && meta.customerLabel && (
+                          <div style={{ fontSize: "10.5px", color: "#6d28d9", fontWeight: 600, marginTop: "2px" }}>
+                            {meta.customerLabel}
+                            {meta.branchCode ? ` · ${meta.branchCode}` : ""}
+                          </div>
+                        )}
                       </td>
 
                       <td>
@@ -745,40 +1129,17 @@ export default function JobCardsPage() {
                       </td>
 
                       <td>
-                        <div style={{ display: "grid", gap: "4px" }}>
-                          <span
-                            className="tag"
-                            style={{
-                              textTransform: "capitalize",
-                              fontWeight: 700,
-                              background: isCompleted ? "#e8f8f0" : isInProgress ? "#fff2e5" : isQc ? "#f1edff" : "#edf5fc",
-                              color: isCompleted ? "#15945b" : isInProgress ? "#e68a2e" : isQc ? "#7955c7" : "#0176d3",
-                            }}
-                          >
-                            {j.status.replace(/_/g, " ")}
-                          </span>
-
-                          <select
-                            value={j.status}
-                            onChange={(e) => handleStatusChange(j.id, e.target.value)}
-                            style={{
-                              height: "26px",
-                              border: "1px solid #e0e7ef",
-                              borderRadius: "4px",
-                              padding: "0 4px",
-                              fontSize: "10px",
-                              background: "#fff",
-                            }}
-                          >
-                            <option value="received">Received / Intake</option>
-                            <option value="assigned">Assigned</option>
-                            <option value="in_progress">In Repair</option>
-                            <option value="waiting_for_parts">Waiting Parts</option>
-                            <option value="qc_pending">QC Testing</option>
-                            <option value="completed">Completed</option>
-                            <option value="cancelled">Cancelled</option>
-                          </select>
-                        </div>
+                        <span
+                          className="tag"
+                          style={{
+                            textTransform: "capitalize",
+                            fontWeight: 700,
+                            background: isCompleted ? "#e8f8f0" : isInProgress ? "#fff2e5" : isQc ? "#f1edff" : "#edf5fc",
+                            color: isCompleted ? "#15945b" : isInProgress ? "#e68a2e" : isQc ? "#7955c7" : "#0176d3",
+                          }}
+                        >
+                          {isQc ? "QC Testing" : j.status.replace(/_/g, " ")}
+                        </span>
                       </td>
 
                       {/* Step-by-Step Technician Actions */}
@@ -789,9 +1150,8 @@ export default function JobCardsPage() {
                             className="secondary-btn"
                             style={{ padding: "3px 6px", fontSize: "10px" }}
                             onClick={() => {
-                              setSelectedJob(j);
-                              setAssignTechId(staffList.find((s) => s.role === "technician")?.id || user?.id || "");
-                              setShowAssignTech(true);
+                              setWorkbenchSubModal("assign_tech");
+                              setWorkbenchJobId(j.id);
                             }}
                             title="Assign technician & task"
                           >
@@ -815,44 +1175,77 @@ export default function JobCardsPage() {
                             className="secondary-btn"
                             style={{ padding: "3px 6px", fontSize: "10px" }}
                             onClick={() => {
-                              setSelectedJob(j);
-                              const availablePart = parts.find((p) => (p.quantity || p.current_stock || 0) > 0) || parts[0];
-                              setPartId(availablePart?.id || "");
-                              setPartQty("1");
-                              setShowIssuePart(true);
+                              setWorkbenchSubModal("issue_part");
+                              setWorkbenchJobId(j.id);
                             }}
                             title="Issue spare part from FIFO inventory"
                           >
                             <Wrench size={12} /> Part
                           </button>
 
-                          {/* Route to QC */}
-                          {isInProgress && (
-                            <button
-                              className="secondary-btn"
-                              style={{ padding: "3px 6px", fontSize: "10px", color: "#7955c7" }}
-                              onClick={() => handleStatusChange(j.id, "qc_pending")}
-                              title="Submit for QC testing"
-                            >
-                              <ShieldCheck size={12} /> To QC
-                            </button>
+                          {/* Wait Parts / Resume Repair (matches View Modal) */}
+                          {!isCompleted && !isQc && j.status !== "cancelled" && (
+                            j.status === "waiting_for_parts" ? (
+                              <button
+                                className="secondary-btn"
+                                style={{ padding: "3px 6px", fontSize: "10px", background: "#eff6ff", color: "#1d4ed8", borderColor: "#bfdbfe" }}
+                                onClick={() => handleStatusChange(j.id, "in_progress")}
+                                title="Parts arrived — resume repair"
+                              >
+                                Resume
+                              </button>
+                            ) : (
+                              <button
+                                className="secondary-btn"
+                                style={{ padding: "3px 6px", fontSize: "10px", background: "#fffbeb", color: "#b45309", borderColor: "#fde68a" }}
+                                onClick={() => handleStatusChange(j.id, "waiting_for_parts")}
+                                title="Mark waiting for parts"
+                              >
+                                Wait Parts
+                              </button>
+                            )
                           )}
 
-                          {/* Deliver Phone */}
-                          {!isCompleted ? (
-                            <button
-                              className="secondary-btn"
-                              style={{ padding: "3px 6px", fontSize: "10px", color: "#15945b" }}
-                              onClick={() => handleDeliverPhone(j)}
-                              title="Mark repair completed and phone delivered"
-                            >
-                              <Truck size={12} /> Deliver
-                            </button>
-                          ) : (
-                            <span style={{ fontSize: "10px", color: "#15945b", fontWeight: 700 }}>
-                              ✓ Delivered
+                          {/* Step 1: Received from Tech (only when a spare part is assigned) -> Step 2: Confirm for QC Test */}
+                          {!isCompleted && !isQc && j.status !== "cancelled" ? (
+                            (Number(j.parts_cost || 0) > 0 || ((j as any).parts_used && (j as any).parts_used.length > 0)) ? (
+                              !isJobTechReceived(j.id) ? (
+                                <button
+                                  className="primary-btn"
+                                  style={{ padding: "4px 8px", fontSize: "10.5px", background: "#0284c7", borderColor: "#0369a1" }}
+                                  onClick={() => markJobTechReceived(j.id)}
+                                  title="Mark handset as received from technician"
+                                >
+                                  Received from Tech
+                                </button>
+                              ) : (
+                                <button
+                                  className="primary-btn"
+                                  style={{ padding: "4px 8px", fontSize: "10.5px", background: "#6d28d9", borderColor: "#5b21b6" }}
+                                  onClick={() => {
+                                    if (
+                                      window.confirm(
+                                        `Confirm repair is finished and move Job #${j.job_number} to QC 2?`
+                                      )
+                                    ) {
+                                      handleStatusChange(j.id, "qc_pending");
+                                    }
+                                  }}
+                                  title="Confirm repair complete and send to QC 2"
+                                >
+                                  <ShieldCheck size={12} /> Confirm for QC Test
+                                </button>
+                              )
+                            ) : null
+                          ) : isQc ? (
+                            <span style={{ fontSize: "10.5px", color: "#6d28d9", fontWeight: 700 }}>
+                              Waiting QC 2
                             </span>
-                          )}
+                          ) : isCompleted ? (
+                            <span style={{ fontSize: "10.5px", color: "#15945b", fontWeight: 700 }}>
+                              ✓ Completed
+                            </span>
+                          ) : null}
                         </div>
                       </td>
 
@@ -891,6 +1284,7 @@ export default function JobCardsPage() {
               const isQc = j.status === "qc_pending";
               const isAssigned = j.status === "assigned";
               const isReceived = j.status === "received";
+              const meta = getJobPhoneMeta(j);
 
               return (
                 <div key={j.id} className="mobile-job-card">
@@ -898,6 +1292,20 @@ export default function JobCardsPage() {
                   <div className="mobile-job-header">
                     <div className="mobile-job-id-wrap">
                       <span className="mobile-job-badge-id">#{j.job_number || j.id.slice(0, 8)}</span>
+                      {meta.badgeCode && (
+                        <span
+                          style={{
+                            fontSize: "10px",
+                            fontWeight: 700,
+                            padding: "2px 6px",
+                            borderRadius: "6px",
+                            background: meta.isCustomer ? "#ede9fe" : "#e0f2fe",
+                            color: meta.isCustomer ? "#6d28d9" : "#0369a1",
+                          }}
+                        >
+                          {meta.badgeCode}
+                        </span>
+                      )}
                       <span className="mobile-job-date">
                         {new Date(j.created_at).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}
                       </span>
@@ -952,25 +1360,32 @@ export default function JobCardsPage() {
                       </div>
                       <div>
                         <div style={{ fontWeight: 700, fontSize: "14px", color: "#0f172a" }}>
-                          {j.device?.brand} {j.device?.model}
+                          {meta.brandModel}
                         </div>
-                        {j.device?.storage_capacity && (
-                          <span style={{ fontSize: "11px", color: "#64748b" }}>
-                            {j.device?.storage_capacity} {j.device?.color ? `• ${j.device?.color}` : ""}
+                        {meta.isCustomer && meta.customerLabel ? (
+                          <span style={{ fontSize: "11px", color: "#6d28d9", fontWeight: 600 }}>
+                            {meta.customerLabel}
+                            {meta.branchCode ? ` · ${meta.branchCode}` : ""}
                           </span>
+                        ) : (
+                          j.device?.storage_capacity && (
+                            <span style={{ fontSize: "11px", color: "#64748b" }}>
+                              {j.device?.storage_capacity} {j.device?.color ? `• ${j.device?.color}` : ""}
+                            </span>
+                          )
                         )}
                       </div>
                     </div>
 
-                    {j.device?.imei1 && (
+                    {meta.imei !== "N/A" && (
                       <div className="mobile-imei-chip">
                         <span style={{ fontSize: "10px", color: "#64748b", fontWeight: 600 }}>IMEI</span>
-                        <code style={{ fontSize: "11px", fontWeight: 700, color: "#1e293b" }}>{j.device?.imei1}</code>
+                        <code style={{ fontSize: "11px", fontWeight: 700, color: "#1e293b" }}>{meta.imei}</code>
                         <button
                           type="button"
                           onClick={() => {
-                            navigator.clipboard.writeText(j.device?.imei1 || "");
-                            setSuccess(`Copied IMEI ${j.device?.imei1}`);
+                            navigator.clipboard.writeText(meta.imei);
+                            setSuccess(`Copied IMEI ${meta.imei}`);
                             setTimeout(() => setSuccess(null), 2500);
                           }}
                           style={{ background: "none", border: "none", cursor: "pointer", color: "#0176d3", padding: "2px", display: "grid", placeItems: "center" }}
@@ -1078,6 +1493,7 @@ export default function JobCardsPage() {
                     <select
                       value={j.status}
                       onChange={(e) => handleStatusChange(j.id, e.target.value)}
+                      disabled={meta.isCustomer && isCompleted}
                       className="mobile-status-select-control"
                     >
                       <option value="received">Received / Intake</option>
@@ -1085,8 +1501,9 @@ export default function JobCardsPage() {
                       <option value="in_progress">Under Active Repair</option>
                       <option value="waiting_for_parts">Waiting for Parts</option>
                       <option value="qc_pending">QC Testing Gate</option>
-                      <option value="completed">Completed</option>
-                      <option value="delivered">Delivered to Customer</option>
+                      {!meta.isCustomer && <option value="completed">Completed</option>}
+                      {!meta.isCustomer && <option value="delivered">Delivered to Customer</option>}
+                      {meta.isCustomer && isCompleted && <option value="completed">Completed (QC Passed)</option>}
                       <option value="cancelled">Cancelled</option>
                     </select>
                   </div>
@@ -1098,9 +1515,8 @@ export default function JobCardsPage() {
                       className="secondary-btn"
                       style={{ padding: "8px 8px", fontSize: "11.5px", justifyContent: "center", borderRadius: "7px", fontWeight: 600 }}
                       onClick={() => {
-                        setSelectedJob(j);
-                        setAssignTechId(staffList.find((s) => s.role === "technician")?.id || user?.id || "");
-                        setShowAssignTech(true);
+                        setWorkbenchSubModal("assign_tech");
+                        setWorkbenchJobId(j.id);
                       }}
                       title="Assign technician & task"
                     >
@@ -1112,15 +1528,12 @@ export default function JobCardsPage() {
                       className="secondary-btn"
                       style={{ padding: "8px 8px", fontSize: "11.5px", justifyContent: "center", borderRadius: "7px", fontWeight: 600 }}
                       onClick={() => {
-                        setSelectedJob(j);
-                        const availablePart = parts.find((p) => (p.quantity || p.current_stock || 0) > 0) || parts[0];
-                        setPartId(availablePart?.id || "");
-                        setPartQty("1");
-                        setShowIssuePart(true);
+                        setWorkbenchSubModal("issue_part");
+                        setWorkbenchJobId(j.id);
                       }}
                       title="Issue spare part"
                     >
-                      <Wrench size={13} /> + Part (FIFO)
+                      <Wrench size={13} /> + Add Part
                     </button>
 
                     {/* Third Button: Lifecycle Action */}
@@ -1134,15 +1547,15 @@ export default function JobCardsPage() {
                       >
                         <Wrench size={13} /> Start Repair
                       </button>
-                    ) : isInProgress ? (
+                    ) : (!isCompleted && !isQc) ? (
                       <button
                         type="button"
                         className="primary-btn"
-                        style={{ padding: "8px 8px", fontSize: "11.5px", justifyContent: "center", borderRadius: "7px", background: "#7955c7", borderColor: "#6b46c1" }}
+                        style={{ padding: "8px 8px", fontSize: "11.5px", justifyContent: "center", borderRadius: "7px", background: "#6d28d9", borderColor: "#5b21b6" }}
                         onClick={() => handleStatusChange(j.id, "qc_pending")}
-                        title="Submit for QC testing"
+                        title="Repair complete — Send to QC 2"
                       >
-                        <ShieldCheck size={13} /> To QC Gate
+                        <ShieldCheck size={13} /> Done → QC 2
                       </button>
                     ) : !isCompleted ? (
                       <button
@@ -1150,13 +1563,13 @@ export default function JobCardsPage() {
                         className="primary-btn"
                         style={{ padding: "8px 8px", fontSize: "11.5px", justifyContent: "center", borderRadius: "7px", background: "#16a34a", borderColor: "#15803d" }}
                         onClick={() => handleDeliverPhone(j)}
-                        title="Mark repair completed and phone delivered"
+                        title="Mark repair completed"
                       >
                         <Truck size={13} /> Deliver
                       </button>
                     ) : (
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "4px", background: "#dcfce7", color: "#15803d", borderRadius: "7px", fontSize: "11.5px", fontWeight: 700, padding: "8px 8px" }}>
-                        ✓ Delivered
+                        ✓ Completed
                       </div>
                     )}
 
@@ -1190,9 +1603,13 @@ export default function JobCardsPage() {
       {/* MODAL: OPEN REPAIR JOB CARD */}
       {showAddJob && (
         <div className="modal-backdrop">
-          <form
+          <div
             className="modal"
-            onSubmit={handleCreateJob}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.target as HTMLElement)?.tagName !== "TEXTAREA") {
+                e.preventDefault();
+              }
+            }}
             style={{
               maxWidth: "580px",
               width: "100%",
@@ -1241,7 +1658,7 @@ export default function JobCardsPage() {
                     Open Repair Job Card
                   </h2>
                   <p style={{ fontSize: "11.5px", color: "#64748b", margin: 0 }}>
-                    Register incoming handset or select from stock for bench repair.
+                    Enter IMEI or scan barcode to find an eligible Shop Phone in Workshop custody.
                   </p>
                 </div>
               </div>
@@ -1270,201 +1687,368 @@ export default function JobCardsPage() {
 
             {/* Scrollable Modal Body */}
             <div className="modal-scroll-body" style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden", paddingRight: "4px" }}>
-              {/* Intake Mode Segmented Control */}
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "1fr 1fr",
-                  background: "#f1f5f9",
-                  padding: "4px",
-                  borderRadius: "10px",
-                  marginBottom: "16px",
-                  gap: "4px",
-                  border: "1px solid #e2e8f0",
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIntakeMode("new_phone");
-                    setExistingDeviceId("");
-                    setComplaint("");
-                  }}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: "6px",
-                    padding: "8px 10px",
-                    borderRadius: "8px",
-                    border: "none",
-                    background: intakeMode === "new_phone" ? "#ffffff" : "transparent",
-                    color: intakeMode === "new_phone" ? "#0176d3" : "#64748b",
-                    fontWeight: intakeMode === "new_phone" ? 700 : 500,
-                    fontSize: "12.5px",
-                    boxShadow: intakeMode === "new_phone" ? "0 1px 4px rgba(0,0,0,0.08)" : "none",
-                    cursor: "pointer",
-                    transition: "all 0.15s ease",
-                  }}
-                >
-                  <Plus size={14} /> New Handset Intake
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIntakeMode("existing_phone")}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: "6px",
-                    padding: "8px 10px",
-                    borderRadius: "8px",
-                    border: "none",
-                    background: intakeMode === "existing_phone" ? "#ffffff" : "transparent",
-                    color: intakeMode === "existing_phone" ? "#0176d3" : "#64748b",
-                    fontWeight: intakeMode === "existing_phone" ? 700 : 500,
-                    fontSize: "12.5px",
-                    boxShadow: intakeMode === "existing_phone" ? "0 1px 4px rgba(0,0,0,0.08)" : "none",
-                    cursor: "pointer",
-                    transition: "all 0.15s ease",
-                  }}
-                >
-                  <Smartphone size={14} /> Select from Inventory
-                </button>
-              </div>
-
-              {intakeMode === "new_phone" ? (
-                <div className="form-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
-                  <label style={{ fontSize: "12px", color: "#334155", fontWeight: 600, display: "grid", gap: "5px" }}>
-                    Brand *
-                    <input
-                      required
-                      placeholder="e.g. Apple, Samsung, Xiaomi"
-                      value={brand}
-                      onChange={(e) => setBrand(e.target.value)}
-                      style={{ height: "40px", border: "1.5px solid #cbd5e1", borderRadius: "9px", padding: "0 12px", fontSize: "13px" }}
-                    />
-                  </label>
-                  <label style={{ fontSize: "12px", color: "#334155", fontWeight: 600, display: "grid", gap: "5px" }}>
-                    Model *
-                    <input
-                      required
-                      placeholder="e.g. iPhone 15 Pro, Galaxy S24"
-                      value={model}
-                      onChange={(e) => setModel(e.target.value)}
-                      style={{ height: "40px", border: "1.5px solid #cbd5e1", borderRadius: "9px", padding: "0 12px", fontSize: "13px" }}
-                    />
-                  </label>
-                  <label style={{ fontSize: "12px", color: "#334155", fontWeight: 600, display: "grid", gap: "5px" }}>
-                    IMEI Number (14-16 digits)
-                    <input
-                      placeholder="e.g. 354890098765432"
-                      value={imei}
-                      onChange={(e) => setImei(e.target.value)}
-                      style={{ height: "40px", border: "1.5px solid #cbd5e1", borderRadius: "9px", padding: "0 12px", fontSize: "13px" }}
-                    />
-                  </label>
-                  <label style={{ fontSize: "12px", color: "#334155", fontWeight: 600, display: "grid", gap: "5px" }}>
-                    Color
-                    <input
-                      placeholder="e.g. Black, Blue, Gold"
-                      value={color}
-                      onChange={(e) => setColor(e.target.value)}
-                      style={{ height: "40px", border: "1.5px solid #cbd5e1", borderRadius: "9px", padding: "0 12px", fontSize: "13px" }}
-                    />
-                  </label>
-                  <label style={{ gridColumn: "1 / -1", fontSize: "12px", color: "#334155", fontWeight: 600, display: "grid", gap: "5px" }}>
-                    Storage Capacity
-                    <select
-                      value={storage}
-                      onChange={(e) => setStorage(e.target.value)}
-                      style={{ height: "40px", border: "1.5px solid #cbd5e1", borderRadius: "9px", padding: "0 12px", fontSize: "13px", background: "#fff", cursor: "pointer" }}
-                    >
-                      <option value="64GB">64GB</option>
-                      <option value="128GB">128GB</option>
-                      <option value="256GB">256GB</option>
-                      <option value="512GB">512GB</option>
-                      <option value="1TB">1TB</option>
-                    </select>
-                  </label>
-                </div>
-              ) : (
                 <div style={{ marginBottom: "14px" }}>
-                  <label style={{ fontSize: "12px", color: "#334155", fontWeight: 600, display: "grid", gap: "6px" }}>
-                    <span>Select Handset from Inventory:</span>
-                    <select
-                      value={existingDeviceId}
-                      onChange={(e) => {
-                        const devId = e.target.value;
-                        setExistingDeviceId(devId);
-                        if (devId) {
-                          const dev = devices.find((d) => d.id === devId);
-                          const problem = extractDeviceIssue(dev);
-                          setComplaint(problem);
-                        } else {
-                          setComplaint("");
-                        }
-                      }}
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px", gap: "8px", flexWrap: "wrap" }}>
+                    <span style={{ fontSize: "12px", color: "#334155", fontWeight: 600 }}>
+                      Scan Barcode or Enter IMEI (Workshop Custody):
+                    </span>
+                    <span style={{ fontSize: "11px", color: "#0369a1", fontWeight: 600 }}>
+                      {devices.length} awaiting repair
+                    </span>
+                  </div>
+
+                  <div
+                    style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}
+                  >
+                    <div style={{ position: "relative", flex: "1 1 200px", minWidth: 0 }}>
+                      <Search size={14} style={{ position: "absolute", left: 11, top: "50%", transform: "translateY(-50%)", color: "#64748b" }} />
+                      <input
+                        ref={shopLookupInputRef}
+                        type="text"
+                        autoFocus
+                        placeholder="Scan IMEI / PHB barcode (scan multiple phones)..."
+                        value={shopLookupQuery}
+                        onChange={(e) => {
+                          setShopLookupQuery(e.target.value);
+                          setShopLookupError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === "Tab") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (shopLookupQuery.trim()) {
+                              lookupShopPhone(undefined, true);
+                            } else {
+                              shopLookupInputRef.current?.focus();
+                            }
+                          }
+                        }}
+                        style={{
+                          width: "100%",
+                          height: "42px",
+                          border: "1.5px solid #cbd5e1",
+                          borderRadius: "10px",
+                          padding: shopLookupQuery ? "0 32px 0 32px" : "0 12px 0 32px",
+                          fontSize: "13px",
+                          fontWeight: 600,
+                          color: "#0f172a",
+                          background: "#ffffff",
+                          boxSizing: "border-box",
+                          outline: "none",
+                        }}
+                      />
+                      {shopLookupQuery && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShopLookupQuery("");
+                            setShopLookupError(null);
+                            setMatchedShopCandidates([]);
+                          }}
+                          title="Clear input"
+                          style={{
+                            position: "absolute",
+                            right: 8,
+                            top: "50%",
+                            transform: "translateY(-50%)",
+                            background: "transparent",
+                            border: 0,
+                            color: "#94a3b8",
+                            cursor: "pointer",
+                            padding: 2,
+                          }}
+                        >
+                          <X size={14} />
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      className="primary-btn"
+                      onClick={() => lookupShopPhone(undefined, true)}
+                      style={{ height: "42px", padding: "0 14px", fontSize: "12.5px", borderRadius: "10px" }}
+                    >
+                      <Search size={14} /> Find
+                    </button>
+
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      onClick={() => setModalCameraOpen(true)}
+                      style={{ height: "42px", padding: "0 12px", fontSize: "12.5px", borderRadius: "10px" }}
+                      title="Open camera to scan phone IMEI or PHB barcode"
+                    >
+                      <Camera size={15} /> Scan
+                    </button>
+                  </div>
+
+                  <select
+                    value={existingDeviceId}
+                    onChange={(e) => {
+                      const devId = e.target.value;
+                      if (!devId) {
+                        setExistingDeviceId("");
+                        setShopLookupQuery("");
+                        setComplaint("");
+                        return;
+                      }
+                      const dev = devices.find((d) => d.id === devId);
+                      if (dev) {
+                        selectShopDeviceForModal(dev, true);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === "Tab") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }
+                    }}
+                    style={{
+                      width: "100%",
+                      height: "42px",
+                      marginTop: "8px",
+                      border: "1.5px solid #cbd5e1",
+                      borderRadius: "10px",
+                      padding: "0 34px 0 12px",
+                      fontSize: "13px",
+                      fontWeight: 600,
+                      color: existingDeviceId ? "#0f172a" : "#64748b",
+                      background: "#ffffff",
+                      boxSizing: "border-box",
+                      cursor: "pointer",
+                      outline: "none",
+                    }}
+                  >
+                    <option value="">-- Or Choose Workshop Handset (Select 1 or Multiple) --</option>
+                    {devices.map((d) => {
+                      const problem = extractDeviceIssue(d);
+                      const isAdded = queuedDevices.some((q) => q.device.id === d.id);
+                      return (
+                        <option key={d.id} value={d.id} disabled={isAdded}>
+                          {isAdded ? "✓ Added · " : ""}
+                          {d.brand} {d.model} {d.imei1 ? `• ${d.imei1.slice(0, 8)}...` : ""}
+                          {problem ? ` — [${problem.length > 25 ? problem.slice(0, 25) + "..." : problem}]` : ""} ({formatDeviceStatus(d.status)})
+                        </option>
+                      );
+                    })}
+                  </select>
+
+                  {shopLookupNotice && (
+                    <div
                       style={{
-                        width: "100%",
-                        height: "42px",
-                        border: "1.5px solid #cbd5e1",
-                        borderRadius: "10px",
-                        padding: "0 34px 0 12px",
-                        fontSize: "13px",
+                        marginTop: "8px",
+                        padding: "7px 10px",
+                        borderRadius: "8px",
+                        background: "#f0fdf4",
+                        border: "1px solid #bbf7d0",
+                        color: "#15803d",
+                        fontSize: "11.5px",
                         fontWeight: 600,
-                        color: existingDeviceId ? "#0f172a" : "#64748b",
-                        background: "#ffffff",
-                        boxSizing: "border-box",
-                        cursor: "pointer",
-                        outline: "none",
                       }}
                     >
-                      <option value="" style={{ background: "#ffffff", color: "#64748b" }}>
-                        -- Choose Phone from Inventory --
-                      </option>
-                      {devices.map((d) => {
-                        const isReady =
-                          d.status === "ready_for_sale" ||
-                          d.status === "completed" ||
-                          d.status === "delivered" ||
-                          normalizeDeviceStatus(d.status) === "ready_for_sale";
-                        const problem = extractDeviceIssue(d);
-                        return (
-                          <option
-                            key={d.id}
-                            value={d.id}
+                      ✓ {shopLookupNotice}
+                    </div>
+                  )}
+
+                  {shopLookupError && (
+                    <div
+                      style={{
+                        marginTop: "8px",
+                        padding: "8px 10px",
+                        borderRadius: "8px",
+                        background: "#fef2f2",
+                        border: "1px solid #fecaca",
+                        color: "#991b1b",
+                        fontSize: "11.5px",
+                      }}
+                    >
+                      {shopLookupError}
+                    </div>
+                  )}
+
+                  {matchedShopCandidates.length > 0 && !existingDeviceId && (
+                    <div style={{ marginTop: "8px", display: "grid", gap: "6px" }}>
+                      <div style={{ fontSize: "11px", fontWeight: 700, color: "#0369a1" }}>
+                        Multiple workshop phones match — click to select:
+                      </div>
+                      {matchedShopCandidates.map((cand) => (
+                        <button
+                          key={cand.id}
+                          type="button"
+                          onClick={() => selectShopDeviceForModal(cand, true)}
+                          style={{
+                            textAlign: "left",
+                            padding: "8px 10px",
+                            borderRadius: "8px",
+                            border: "1px solid #bae6fd",
+                            background: "#f0f9ff",
+                            cursor: "pointer",
+                            fontSize: "12px",
+                            color: "#0c4a6e",
+                          }}
+                        >
+                          <b>{cand.brand} {cand.model}</b> · IMEI: <code>{cand.imei1 || cand.imei || "N/A"}</code>
+                          {cand.barcode_code ? ` · ${cand.barcode_code}` : ""}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {!existingDeviceId && devices.length === 0 && !shopLookupError && (
+                    <div
+                      style={{
+                        marginTop: "8px",
+                        padding: "8px 10px",
+                        borderRadius: "8px",
+                        background: "#fffbeb",
+                        border: "1px solid #fde68a",
+                        color: "#92400e",
+                        fontSize: "11.5px",
+                      }}
+                    >
+                      No phones awaiting repair are currently in Workshop custody (Ready for Handover / open handover batch phones are hidden).
+                    </div>
+                  )}
+
+                  {/* Multi-Phone Scanned Queue */}
+                  {queuedDevices.length > 0 && (
+                    <div
+                      style={{
+                        marginTop: "10px",
+                        border: "1.5px solid #93c5fd",
+                        borderRadius: "12px",
+                        background: "#f8fbff",
+                        padding: "10px 12px",
+                        display: "grid",
+                        gap: "8px",
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                        <span style={{ fontSize: "12px", fontWeight: 700, color: "#0f172a" }}>
+                          Scanned Phones Queue ({queuedDevices.length})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQueuedDevices([]);
+                            setShopLookupNotice(null);
+                            shopLookupInputRef.current?.focus();
+                          }}
+                          style={{
+                            background: "none",
+                            border: 0,
+                            color: "#dc2626",
+                            fontSize: "11px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            padding: 0,
+                          }}
+                        >
+                          Clear All
+                        </button>
+                      </div>
+                      <div style={{ display: "grid", gap: "8px", maxHeight: "220px", overflowY: "auto", paddingRight: "2px" }}>
+                        {queuedDevices.map((item, idx) => (
+                          <div
+                            key={item.device.id}
                             style={{
-                              backgroundColor: isReady ? "#f0fdf4" : "#ffffff",
-                              color: isReady ? "#15803d" : "#0f172a",
-                              fontWeight: isReady ? 700 : 500,
+                              background: "#ffffff",
+                              border: "1px solid #dbeafe",
+                              borderRadius: "9px",
+                              padding: "8px 10px",
+                              display: "grid",
+                              gap: "6px",
                             }}
                           >
-                            {isReady ? "✓ " : ""}{d.brand} {d.model} {d.imei1 ? `• ${d.imei1.slice(0, 8)}...` : ""}{problem ? ` — [${problem.length > 25 ? problem.slice(0, 25) + "..." : problem}]` : ""} ({formatDeviceStatus(d.status)})
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </label>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  #{(idx + 1)} · {item.device.brand} {item.device.model}
+                                  {(item.device as any).storage ? ` • ${(item.device as any).storage}` : ""}
+                                  {item.device.color ? ` • ${item.device.color}` : ""}
+                                </div>
+                                <div style={{ fontSize: "11px", color: "#64748b" }}>
+                                  IMEI: <code>{item.device.imei1 || item.device.imei || "N/A"}</code>
+                                  {item.device.barcode_code ? ` · ${item.device.barcode_code}` : ""}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = queuedDevices.filter(
+                                    (q) => q.device.id !== item.device.id
+                                  );
+                                  setQueuedDevices(next);
+                                  setShopLookupError(null);
+                                  setShopLookupNotice(
+                                    next.length > 0
+                                      ? `Removed: ${item.device.brand} ${item.device.model} (${next.length} in queue)`
+                                      : null
+                                  );
+                                  shopLookupInputRef.current?.focus();
+                                }}
+                                title="Remove phone"
+                                style={{
+                                  background: "#fef2f2",
+                                  border: "1px solid #fecaca",
+                                  color: "#dc2626",
+                                  borderRadius: "6px",
+                                  padding: "4px 6px",
+                                  cursor: "pointer",
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  flexShrink: 0,
+                                }}
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                            <input
+                              type="text"
+                              placeholder="Reported Issue for this phone *"
+                              value={item.complaint}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setQueuedDevices((prev) =>
+                                  prev.map((q) =>
+                                    q.device.id === item.device.id
+                                      ? { ...q, complaint: val }
+                                      : q
+                                  )
+                                );
+                              }}
+                              style={{
+                                height: "34px",
+                                border: `1.5px solid ${item.complaint.trim() ? "#cbd5e1" : "#fca5a5"}`,
+                                borderRadius: "7px",
+                                padding: "0 10px",
+                                fontSize: "12px",
+                                width: "100%",
+                                boxSizing: "border-box",
+                                color: "#0f172a",
+                                background: "#ffffff",
+                              }}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Selected Device Preview Card */}
                   {(() => {
-                    if (!existingDeviceId) return null;
+                    if (queuedDevices.length > 0 || !existingDeviceId) return null;
                     const selectedDev = devices.find((d) => d.id === existingDeviceId);
                     if (!selectedDev) return null;
-                    const isReady =
-                      selectedDev.status === "ready_for_sale" ||
-                      selectedDev.status === "completed" ||
-                      selectedDev.status === "delivered" ||
-                      normalizeDeviceStatus(selectedDev.status) === "ready_for_sale";
                     const initialProb = extractDeviceIssue(selectedDev);
 
                     return (
                       <div
                         style={{
                           marginTop: "10px",
-                          background: isReady ? "linear-gradient(to right, #f0fdf4, #ffffff)" : "linear-gradient(to right, #f8fafc, #ffffff)",
-                          border: isReady ? "1.5px solid #86efac" : "1.5px solid #cbd5e1",
+                          background: "linear-gradient(to right, #eff6ff, #ffffff)",
+                          border: "1.5px solid #93c5fd",
                           borderRadius: "12px",
                           padding: "12px 14px",
                           display: "flex",
@@ -1473,16 +2057,15 @@ export default function JobCardsPage() {
                           boxShadow: "0 2px 5px rgba(0,0,0,0.03)",
                         }}
                       >
-                        {/* Top row: Phone Icon + Brand/Model + Status Tag */}
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
                           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
                             <div
                               style={{
                                 width: "32px",
                                 height: "32px",
                                 borderRadius: "8px",
-                                background: isReady ? "#dcfce7" : "#eff6ff",
-                                color: isReady ? "#166534" : "#0284c7",
+                                background: "#dbeafe",
+                                color: "#0284c7",
                                 display: "flex",
                                 alignItems: "center",
                                 justifyContent: "center",
@@ -1492,31 +2075,49 @@ export default function JobCardsPage() {
                               <Smartphone size={16} />
                             </div>
                             <div>
-                              <div style={{ fontWeight: 700, fontSize: "13.5px", color: "#0f172a" }}>
-                                {selectedDev.brand} {selectedDev.model}
+                              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                <span style={{ background: "#0176d3", color: "#fff", fontSize: "9.5px", fontWeight: 700, padding: "2px 6px", borderRadius: "999px" }}>
+                                  MATCHED
+                                </span>
+                                <span style={{ fontWeight: 700, fontSize: "13.5px", color: "#0f172a" }}>
+                                  {selectedDev.brand} {selectedDev.model}
+                                </span>
                               </div>
-                              <div style={{ fontSize: "11px", color: "#64748b" }}>
+                              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
                                 IMEI: <span style={{ fontFamily: "monospace", fontWeight: 700, color: "#1e293b" }}>{selectedDev.imei1 || "No IMEI recorded"}</span>
+                                {selectedDev.barcode_code ? ` · ${selectedDev.barcode_code}` : ""}
                               </div>
                             </div>
                           </div>
-                          <span
-                            style={{
-                              background: isReady ? "#dcfce7" : "#dbeafe",
-                              color: isReady ? "#15803d" : "#1d4ed8",
-                              border: isReady ? "1px solid #86efac" : "1px solid #bfdbfe",
-                              fontWeight: 700,
-                              fontSize: "11px",
-                              padding: "3px 8px",
-                              borderRadius: "6px",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {isReady ? "✓ Ready" : formatDeviceStatus(selectedDev.status)}
-                          </span>
+                          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                            <span
+                              style={{
+                                background: "#dbeafe",
+                                color: "#1d4ed8",
+                                border: "1px solid #bfdbfe",
+                                fontWeight: 700,
+                                fontSize: "11px",
+                                padding: "3px 8px",
+                                borderRadius: "6px",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {formatDeviceStatus(selectedDev.status)}
+                            </span>
+                            <button
+                              type="button"
+                              className="small-btn"
+                              onClick={() => {
+                                setExistingDeviceId("");
+                                setShopLookupQuery("");
+                                setComplaint("");
+                              }}
+                            >
+                              Change
+                            </button>
+                          </div>
                         </div>
 
-                        {/* Intake Fault Highlight */}
                         {initialProb && (
                           <div
                             style={{
@@ -1541,47 +2142,48 @@ export default function JobCardsPage() {
                     );
                   })()}
                 </div>
-              )}
 
               {/* Complaint Input & Priority/Tech Row */}
               <div style={{ marginTop: "14px", display: "grid", gap: "12px" }}>
-                <label style={{ fontSize: "12px", color: "#334155", fontWeight: 600, display: "grid", gap: "6px" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <span>Reported Complaint / Issue *</span>
-                    {intakeMode === "existing_phone" && existingDeviceId && complaint && (
-                      <span
-                        style={{
-                          fontSize: "10.5px",
-                          color: "#0284c7",
-                          background: "#e0f2fe",
-                          padding: "2px 8px",
-                          borderRadius: "4px",
-                          fontWeight: 600,
-                        }}
-                      >
-                        ✓ Auto-filled from device • Editable
-                      </span>
-                    )}
-                  </div>
-                  <input
-                    required
-                    placeholder="e.g. Broken screen display, touch unresponsive, battery drain"
-                    value={complaint}
-                    onChange={(e) => setComplaint(e.target.value)}
-                    style={{
-                      height: "42px",
-                      border: "1.5px solid #cbd5e1",
-                      borderRadius: "10px",
-                      padding: "0 12px",
-                      fontSize: "13px",
-                      width: "100%",
-                      boxSizing: "border-box",
-                      color: "#0f172a",
-                      background: "#ffffff",
-                      outline: "none",
-                    }}
-                  />
-                </label>
+                {queuedDevices.length === 0 && (
+                  <label style={{ fontSize: "12px", color: "#334155", fontWeight: 600, display: "grid", gap: "6px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <span>Reported Complaint / Issue *</span>
+                      {existingDeviceId && complaint && (
+                        <span
+                          style={{
+                            fontSize: "10.5px",
+                            color: "#0284c7",
+                            background: "#e0f2fe",
+                            padding: "2px 8px",
+                            borderRadius: "4px",
+                            fontWeight: 600,
+                          }}
+                        >
+                          ✓ Auto-filled from device • Editable
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      required
+                      placeholder="e.g. Broken screen display, touch unresponsive, battery drain"
+                      value={complaint}
+                      onChange={(e) => setComplaint(e.target.value)}
+                      style={{
+                        height: "42px",
+                        border: "1.5px solid #cbd5e1",
+                        borderRadius: "10px",
+                        padding: "0 12px",
+                        fontSize: "13px",
+                        width: "100%",
+                        boxSizing: "border-box",
+                        color: "#0f172a",
+                        background: "#ffffff",
+                        outline: "none",
+                      }}
+                    />
+                  </label>
+                )}
 
                 {/* Priority & Initial Tech Side-by-Side */}
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
@@ -1630,7 +2232,7 @@ export default function JobCardsPage() {
                     >
                       <option value="">-- Unassigned --</option>
                       {staffList
-                        .filter((s) => (s.role === "technician" || s.role === "owner" || s.role === "workshop_manager") && isStaffMemberActive(s))
+                        .filter((s) => s.role === "technician" && isStaffMemberActive(s))
                         .map((tech) => (
                           <option key={tech.id} value={tech.id}>
                             {tech.full_name || "Staff"}
@@ -1675,7 +2277,9 @@ export default function JobCardsPage() {
                 Cancel
               </button>
               <button
+                type="button"
                 className="primary-btn"
+                onClick={() => void handleCreateJob()}
                 style={{
                   justifyContent: "center",
                   height: "42px",
@@ -1685,584 +2289,46 @@ export default function JobCardsPage() {
                   background: "linear-gradient(135deg, #0176d3 0%, #005fb2 100%)",
                   boxShadow: "0 2px 6px rgba(1, 118, 211, 0.25)",
                 }}
-                disabled={submitting}
+                disabled={submitting || (queuedDevices.length === 0 && !existingDeviceId)}
               >
-                {submitting ? "Opening Ticket..." : "Create Repair Job Card"}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* MODAL: ASSIGN TECHNICIAN WITH SPECIALIZATION */}
-      {showAssignTech && selectedJob && (
-        <div className="modal-backdrop">
-          <form className="modal" onSubmit={handleAssignTech} style={{ maxWidth: "520px" }}>
-            <div className="modal-head">
-              <div>
-                <h2>Assign Technician to Repair</h2>
-                <p>
-                  Job #{selectedJob.job_number} — {selectedJob.device?.brand} {selectedJob.device?.model}
-                </p>
-              </div>
-              <button type="button" className="icon-btn" onClick={() => setShowAssignTech(false)}>×</button>
-            </div>
-
-            <div style={{ display: "grid", gap: "12px" }}>
-              <label style={{ fontSize: "11px", color: "#687b92", display: "grid", gap: "4px" }}>
-                Select Workshop Technician:
-                <select
-                  value={assignTechId}
-                  onChange={(e) => setAssignTechId(e.target.value)}
-                  style={{ height: "36px", border: "1px solid #e0e7ef", borderRadius: "6px", padding: "0 8px" }}
-                >
-                  {staffList
-                    .filter((s) => (s.role === "technician" || s.role === "owner" || s.role === "workshop_manager") && isStaffMemberActive(s))
-                    .map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.full_name || "Technician"} — Role: {s.role}
-                      </option>
-                    ))}
-                </select>
-              </label>
-
-              <label style={{ fontSize: "11px", color: "#687b92", display: "grid", gap: "4px" }}>
-                Technician Specialization Domain:
-                <select
-                  value={selectedSpec}
-                  onChange={(e) => {
-                    const spec = e.target.value;
-                    setSelectedSpec(spec);
-                    if (SPECIALIZATION_TASKS[spec]) {
-                      setTaskName(SPECIALIZATION_TASKS[spec][0]);
-                    }
-                  }}
-                  style={{ height: "36px", border: "1px solid #e0e7ef", borderRadius: "6px", padding: "0 8px" }}
-                >
-                  <option value="Display specialist">Display specialist (Screen, OLED, Digitizer)</option>
-                  <option value="Motherboard specialist">Motherboard specialist (Micro-soldering, IC, Power)</option>
-                  <option value="Software specialist">Software specialist (OS flashing, Bootloop, Unlock)</option>
-                  <option value="Camera specialist">Camera specialist (Lenses, Sensors, FaceID)</option>
-                  <option value="Hardware specialist">Hardware specialist (Battery, Charging, Speaker, Ports)</option>
-                  <option value="General mobile technician">General mobile technician (General servicing)</option>
-                </select>
-              </label>
-
-              <label style={{ fontSize: "11px", color: "#687b92", display: "grid", gap: "4px" }}>
-                Bench Task Assignment:
-                <select
-                  value={taskName}
-                  onChange={(e) => setTaskName(e.target.value)}
-                  style={{ height: "36px", border: "1px solid #e0e7ef", borderRadius: "6px", padding: "0 8px" }}
-                >
-                  {(SPECIALIZATION_TASKS[selectedSpec] || []).map((t) => (
-                    <option key={t} value={t}>{t}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
-
-            <div className="modal-actions">
-              <button type="button" className="secondary-btn" onClick={() => setShowAssignTech(false)}>Cancel</button>
-              <button className="primary-btn" disabled={submitting}>
-                {submitting ? "Assigning..." : "Assign Task & Move to In Repair"}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* MODAL: ISSUE SPARE PART VIA FIFO */}
-      {showIssuePart && selectedJob && (() => {
-        const selectedPart = parts.find((p) => p.id === partId);
-        const availableStock = Number(selectedPart?.quantity ?? selectedPart?.current_stock ?? 0);
-        const isOutOfStock = availableStock <= 0;
-        const requestedQty = Number(partQty || 1);
-        const isOverRequested = requestedQty > availableStock;
-        const estCost = requestedQty * Number(selectedPart?.unit_cost || selectedPart?.purchase_price || 0);
-
-        return (
-          <div className="modal-backdrop" style={{ zIndex: 120 }}>
-            <form
-              className="modal"
-              onSubmit={handleIssuePart}
-              style={{
-                maxWidth: "520px",
-                width: "100%",
-                boxSizing: "border-box",
-                overflowX: "hidden",
-              }}
-            >
-              <div className="modal-head">
-                <div>
-                  <h2>Issue Spare Part (FIFO Stock Deduction)</h2>
-                  <p>Allocates FIFO unit cost to Job #{selectedJob.job_number} and decrements stock in real-time.</p>
-                </div>
-                <button type="button" className="icon-btn" onClick={() => setShowIssuePart(false)}>×</button>
-              </div>
-
-              <div style={{ display: "grid", gap: "12px", width: "100%", boxSizing: "border-box", minWidth: 0 }}>
-                <label style={{ fontSize: "11px", color: "#687b92", display: "grid", gap: "4px", width: "100%", boxSizing: "border-box", minWidth: 0 }}>
-                  Select Spare Part from Catalogue:
-                  <select
-                    value={partId}
-                    onChange={(e) => setPartId(e.target.value)}
-                    style={{
-                      width: "100%",
-                      maxWidth: "100%",
-                      boxSizing: "border-box",
-                      height: "38px",
-                      borderRadius: "8px",
-                      fontSize: "12.5px",
-                    }}
-                  >
-                    {parts.map((p) => {
-                      const cleanSku = (p.sku || "").replace(/^SKU:\s*/i, "").trim();
-                      return (
-                        <option key={p.id} value={p.id}>
-                          {p.name} ({cleanSku}) — Stock: {p.quantity} units | Cost: ₹{(p.unit_cost || p.purchase_price || 0).toLocaleString("en-IN")}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </label>
-
-                {selectedPart && (
-                  <div style={{
-                    padding: "10px 14px",
-                    borderRadius: "8px",
-                    background: isOutOfStock ? "#fff0ef" : "#f0fdf4",
-                    border: `1px solid ${isOutOfStock ? "#fecaca" : "#bbf7d0"}`,
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    gap: "12px",
-                    width: "100%",
-                    boxSizing: "border-box",
-                    minWidth: 0,
-                    fontSize: "12px",
-                  }}>
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ fontWeight: 600, color: "#1e293b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {selectedPart.name}
-                      </div>
-                      <div style={{ color: "#64748b", fontSize: "11px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        SKU: <code>{(selectedPart.sku || "").replace(/^SKU:\s*/i, "")}</code>
-                      </div>
-                    </div>
-                    <div style={{ textAlign: "right", flexShrink: 0 }}>
-                      <div>Available: <b style={{ color: isOutOfStock ? "#dc2626" : "#16a34a" }}>{availableStock} units</b></div>
-                      <div style={{ color: "#64748b", fontSize: "11px" }}>
-                        Unit Cost: ₹{Number(selectedPart.unit_cost || selectedPart.purchase_price || 0).toLocaleString("en-IN")}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                <label style={{ fontSize: "11px", color: "#687b92", display: "grid", gap: "4px", width: "100%", boxSizing: "border-box", minWidth: 0 }}>
-                  Quantity to Deduct:
-                  <input
-                    type="number"
-                    min="1"
-                    max={availableStock > 0 ? availableStock : 1}
-                    value={partQty}
-                    onChange={(e) => setPartQty(e.target.value)}
-                    style={{
-                      width: "100%",
-                      maxWidth: "100%",
-                      boxSizing: "border-box",
-                      height: "38px",
-                      border: "1.5px solid #cbd5e1",
-                      borderRadius: "8px",
-                      padding: "0 12px",
-                      fontSize: "13px",
-                    }}
-                  />
-                </label>
-
-                {requestedQty > 0 && selectedPart && (
-                  <div style={{ fontSize: "12px", color: isOverRequested ? "#dc2626" : "#475569" }}>
-                    {isOverRequested ? (
-                      <b>⚠️ Cannot issue {requestedQty} units. Only {availableStock} units in stock.</b>
-                    ) : (
-                      <span>Total Allocation Cost: <b>₹{estCost.toLocaleString("en-IN")}</b></span>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              <div className="modal-actions" style={{ width: "100%", boxSizing: "border-box" }}>
-                <button type="button" className="secondary-btn" onClick={() => setShowIssuePart(false)}>Cancel</button>
-                <button
-                  className="primary-btn"
-                  disabled={submitting || isOutOfStock || isOverRequested || !partId}
-                >
-                  {submitting ? "Processing FIFO Issue..." : "Deduct Stock & Allocate Cost"}
-                </button>
-              </div>
-            </form>
-          </div>
-        );
-      })()}
-
-      {/* MODAL: JOB CARD DETAILS & 6-STEP WORKFLOW 360 */}
-      {viewJob && (
-        <div className="modal-backdrop">
-          <div className="modal" style={{ maxWidth: "760px", width: "95%" }}>
-            <div className="modal-head">
-              <div>
-                <span className="tag" style={{ background: "#edf5fc", color: "#0176d3", fontWeight: 700 }}>
-                  Repair Ticket #{viewJob.job_number}
-                </span>
-                <h2 style={{ marginTop: "6px" }}>
-                  {viewJob.device?.brand} {viewJob.device?.model}
-                </h2>
-                <p>
-                  Intake Date: {new Date(viewJob.created_at).toLocaleDateString("en-IN")} | IMEI: <code>{viewJob.device?.imei1 || "N/A"}</code>
-                </p>
-              </div>
-              <button type="button" className="icon-btn" onClick={() => setViewJob(null)}>×</button>
-            </div>
-
-            {/* 6-STEP REPAIR WORKFLOW LIFECYCLE CHECKLIST PIPELINE */}
-            <div style={{ background: "#f8fafc", padding: "14px", borderRadius: "10px", border: "1.5px solid #e2e8f0", marginBottom: "16px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px", flexWrap: "wrap", gap: "6px" }}>
-                <span className="checklist-section-title" style={{ margin: 0 }}>
-                  <ShieldCheck size={14} /> Repair Lifecycle Workflow Stages
-                </span>
-                <span style={{ fontSize: "11px", fontWeight: 700, color: "#0176d3", background: "#e0f2fe", padding: "2px 8px", borderRadius: "12px" }}>
-                  Current Status: {(viewJob.status || "").replace(/_/g, " ").toUpperCase()}
-                </span>
-              </div>
-
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(100px, 1fr))",
-                  gap: "8px",
-                }}
-              >
-                {[
-                  { step: "1", label: "Received", desc: "Handset logged", isDone: true, isCurrent: viewJob.status === "received" },
-                  { step: "2", label: "Assigned", desc: "Technician tasked", isDone: viewJob.status !== "received", isCurrent: viewJob.status === "assigned" },
-                  { step: "3", label: "In Repair", desc: "Bench servicing", isDone: viewJob.status === "in_progress" || viewJob.status === "qc_pending" || viewJob.status === "completed", isCurrent: viewJob.status === "in_progress" },
-                  { step: "4", label: "QC Gate", desc: "Pre-release audit", isDone: viewJob.status === "qc_pending" || viewJob.status === "completed", isCurrent: viewJob.status === "qc_pending" },
-                  { step: "5", label: "Completed", desc: "Ready for pickup", isDone: viewJob.status === "completed", isCurrent: viewJob.status === "completed" },
-                  { step: "6", label: "Delivered", desc: "Customer handover", isDone: viewJob.status === "completed", isCurrent: false },
-                ].map((s) => {
-                  const stateClass = s.isCurrent ? "is-pending" : s.isDone ? "is-passed" : "";
-                  return (
-                    <div
-                      key={s.step}
-                      className={`checklist-card ${stateClass}`}
-                      style={{
-                        padding: "10px 6px",
-                        flexDirection: "column",
-                        gap: "6px",
-                        alignItems: "center",
-                        textAlign: "center",
-                        minHeight: "72px",
-                        cursor: "default",
-                      }}
-                    >
-                      <div
-                        className="checklist-indicator"
-                        style={{
-                          margin: 0,
-                          width: "20px",
-                          height: "20px",
-                          background: s.isCurrent ? "#0176d3" : s.isDone ? "#16a34a" : "#fff",
-                          borderColor: s.isCurrent ? "#0176d3" : s.isDone ? "#16a34a" : "#cbd5e1",
-                          color: s.isCurrent || s.isDone ? "#fff" : "#94a3b8",
-                          fontSize: "10px",
-                          fontWeight: 700,
-                        }}
-                      >
-                        {s.isDone && !s.isCurrent ? <Check size={12} strokeWidth={3} /> : s.step}
-                      </div>
-
-                      <div style={{ width: "100%" }}>
-                        <div style={{ fontSize: "11px", fontWeight: 700, color: s.isCurrent ? "#0176d3" : s.isDone ? "#0f172a" : "#94a3b8" }}>
-                          {s.label}
-                        </div>
-                        <div style={{ fontSize: "9px", color: s.isCurrent ? "#0284c7" : "#64748b", marginTop: "1px" }}>
-                          {s.desc}
-                        </div>
-                      </div>
-
-                      <span
-                        className={`checklist-tag ${s.isCurrent ? "pending" : s.isDone ? "pass" : ""}`}
-                        style={{
-                          fontSize: "8.5px",
-                          padding: "1px 6px",
-                          background: s.isCurrent ? "#e0f2fe" : s.isDone ? "#dcfce7" : "#f1f5f9",
-                          color: s.isCurrent ? "#0369a1" : s.isDone ? "#15803d" : "#94a3b8",
-                          borderColor: s.isCurrent ? "#bae6fd" : s.isDone ? "#bbf7d0" : "#e2e8f0",
-                        }}
-                      >
-                        {s.isCurrent ? "ACTIVE" : s.isDone ? "DONE" : "PENDING"}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* TOTAL REPAIR COST ROLLUP */}
-            {(() => {
-              const totalPartsCost = viewIssuedParts.reduce((sum, p) => sum + (p.quantity * p.unit_cost), 0);
-              const totalLaborCost = Number(viewJob.actual_labor_cost || 0);
-              const grandTotalCost = totalPartsCost + totalLaborCost;
-
-              return (
-                <div className="responsive-grid-3" style={{ gap: "10px", background: "#f8fafc", padding: "12px", borderRadius: "8px", border: "1px solid #e7edf5", marginBottom: "16px" }}>
-                  <div>
-                    <small style={{ color: "#8291a5", fontSize: "10px" }}>Spare Parts (FIFO Allocated)</small>
-                    <b style={{ display: "block", fontSize: "16px", color: "#15945b" }}>₹{totalPartsCost.toLocaleString("en-IN")}</b>
-                  </div>
-                  <div>
-                    <small style={{ color: "#8291a5", fontSize: "10px" }}>Technician Labor Cost</small>
-                    <b style={{ display: "block", fontSize: "16px", color: "#7955c7" }}>₹{totalLaborCost.toLocaleString("en-IN")}</b>
-                  </div>
-                  <div>
-                    <small style={{ color: "#8291a5", fontSize: "10px" }}>Total Repair Cost</small>
-                    <b style={{ display: "block", fontSize: "16px", color: "#0176d3" }}>₹{grandTotalCost.toLocaleString("en-IN")}</b>
-                  </div>
-                </div>
-              );
-            })()}
-
-            {/* Complaint & Technical Diagnosis */}
-            <div style={{ display: "grid", gap: "10px", marginBottom: "16px" }}>
-              <div style={{ background: "#fff", border: "1px solid #e0e7ef", borderRadius: "8px", padding: "12px" }}>
-                <b style={{ fontSize: "11px", color: "#152b49", display: "block", marginBottom: "4px" }}>
-                  Reported Issue / Complaint:
-                </b>
-                <p style={{ margin: 0, fontSize: "12px", color: "#334155" }}>
-                  {viewJob.complaint || viewJob.title}
-                </p>
-              </div>
-
-              {viewJob.diagnosis && (
-                <div style={{ background: "#edf5fc", border: "1px solid #cfe2f7", borderRadius: "8px", padding: "12px" }}>
-                  <b style={{ fontSize: "11px", color: "#0176d3", display: "block", marginBottom: "4px" }}>
-                    Technician Diagnosis & Action Steps:
-                  </b>
-                  <p style={{ margin: 0, fontSize: "12px", color: "#152b49" }}>{viewJob.diagnosis}</p>
-                </div>
-              )}
-            </div>
-
-            {/* Assigned Technicians */}
-            <div style={{ marginBottom: "16px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
-                <div style={{ fontSize: "12px", fontWeight: 700, color: "#152b49" }}>
-                  Assigned Technicians & Bench Tasks ({(viewJob.assignments || []).length})
-                </div>
-              </div>
-              {(viewJob.assignments || []).length === 0 ? (
-                <div className="empty" style={{ padding: "14px" }}>
-                  No technicians currently assigned to this repair.
-                </div>
-              ) : (
-                <div style={{ display: "grid", gap: "8px" }}>
-                  {viewJob.assignments?.map((a) => {
-                    let spec = "";
-                    let taskName = a.task_name || "Repair task";
-                    const match = taskName.match(/^\[(.*?)\]\s*(.*)$/);
-                    if (match) {
-                      spec = match[1];
-                      taskName = match[2];
-                    }
-                    const techInfo = getTechShortName(a.technician_id, staffList, user);
-
-                    return (
-                      <div
-                        key={a.id}
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          padding: "10px 14px",
-                          background: "#ffffff",
-                          border: "1.5px solid #e0e7ff",
-                          borderRadius: "8px",
-                          gap: "12px",
-                          flexWrap: "wrap",
-                        }}
-                      >
-                        <div style={{ display: "flex", alignItems: "center", gap: "10px", minWidth: 0, flex: 1 }}>
-                          {/* Technician Short Name Pill with Avatar */}
-                          <div
-                            style={{
-                              display: "inline-flex",
-                              alignItems: "center",
-                              gap: "6px",
-                              background: "#ede9fe",
-                              border: "1px solid #ddd6fe",
-                              borderRadius: "20px",
-                              padding: "3px 10px 3px 4px",
-                              flexShrink: 0,
-                            }}
-                            title={`Technician: ${techInfo.fullName}`}
-                          >
-                            <span
-                              style={{
-                                width: "22px",
-                                height: "22px",
-                                borderRadius: "50%",
-                                background: "#7c3aed",
-                                color: "#ffffff",
-                                fontSize: "10px",
-                                fontWeight: 800,
-                                display: "inline-flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                              }}
-                            >
-                              {techInfo.initials}
-                            </span>
-                            <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#5b21b6" }}>
-                              {techInfo.shortName}
-                            </span>
-                          </div>
-
-                          {/* Task Name & Specialization */}
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-                              <b style={{ fontSize: "12.5px", color: "#1e293b" }}>{taskName}</b>
-                              {spec && (
-                                <span
-                                  style={{
-                                    fontSize: "10px",
-                                    fontWeight: 600,
-                                    background: "#e0f2fe",
-                                    color: "#0369a1",
-                                    padding: "1px 6px",
-                                    borderRadius: "4px",
-                                  }}
-                                >
-                                  {spec}
-                                </span>
-                              )}
-                            </div>
-                            <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "2px" }}>
-                              Assigned: {a.assigned_at ? new Date(a.assigned_at).toLocaleString("en-IN") : "—"}
-                            </div>
-                          </div>
-                        </div>
-
-                        <span
-                          className="tag"
-                          style={{
-                            background: "#ede9fe",
-                            fontWeight: 700,
-                            color: "#6d28d9",
-                            border: "1px solid #ddd6fe",
-                            fontSize: "11px",
-                          }}
-                        >
-                          Assigned
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Spare Parts Issued via FIFO */}
-            <div style={{ marginBottom: "16px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
-                <div style={{ fontSize: "12px", fontWeight: 700, color: "#152b49" }}>
-                  Spare Parts Consumed via FIFO ({viewIssuedParts.length})
-                </div>
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  style={{
-                    padding: "4px 10px",
-                    fontSize: "11px",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "5px",
-                    color: "#0176d3",
-                    borderColor: "#b9dcfa",
-                    background: "#f0f7ff",
-                    fontWeight: 600,
-                  }}
-                  onClick={() => {
-                    setSelectedJob(viewJob);
-                    const availablePart = parts.find((p) => (p.quantity || p.current_stock || 0) > 0) || parts[0];
-                    setPartId(availablePart?.id || "");
-                    setPartQty("1");
-                    setShowIssuePart(true);
-                  }}
-                >
-                  <Wrench size={12} /> + Issue Spare Part
-                </button>
-              </div>
-              {loadingParts ? (
-                <div className="empty">Loading parts issued…</div>
-              ) : viewIssuedParts.length === 0 ? (
-                <div className="empty" style={{ padding: "16px", textAlign: "center" }}>
-                  <p style={{ margin: "0 0 10px 0", color: "#64748b", fontSize: "12px" }}>
-                    No spare parts issued to this repair job yet.
-                  </p>
-                  <button
-                    type="button"
-                    className="primary-btn"
-                    style={{ padding: "6px 14px", fontSize: "11.5px", display: "inline-flex", alignItems: "center", gap: "6px", margin: "0 auto" }}
-                    onClick={() => {
-                      setSelectedJob(viewJob);
-                      const availablePart = parts.find((p) => (p.quantity || p.current_stock || 0) > 0) || parts[0];
-                      setPartId(availablePart?.id || "");
-                      setPartQty("1");
-                      setShowIssuePart(true);
-                    }}
-                  >
-                    <Wrench size={13} /> Issue Spare Part (FIFO Stock Deduction)
-                  </button>
-                </div>
-              ) : (
-                <div style={{ display: "grid", gap: "6px" }}>
-                  {viewIssuedParts.map((p) => (
-                    <div
-                      key={p.id}
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        padding: "8px 12px",
-                        background: "#e8f8f0",
-                        borderRadius: "6px",
-                      }}
-                    >
-                      <div>
-                        <b style={{ fontSize: "12px", color: "#15945b" }}>
-                          {p.part_name} (<code>{p.sku}</code>)
-                        </b>
-                        <div style={{ fontSize: "10px", color: "#64748b" }}>
-                          Quantity: {p.quantity} unit(s) @ ₹{p.unit_cost}/unit
-                        </div>
-                      </div>
-                      <span className="tag" style={{ background: "#fff", fontWeight: 700, color: "#15945b" }}>
-                        FIFO Cost: ₹{(p.quantity * p.unit_cost).toLocaleString("en-IN")}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="modal-actions">
-              <button type="button" className="primary-btn" onClick={() => setViewJob(null)}>
-                Close Details
+                {submitting
+                  ? "Opening Ticket..."
+                  : queuedDevices.length > 0
+                  ? `Create ${queuedDevices.length} Repair Job ${queuedDevices.length === 1 ? "Card" : "Cards"}`
+                  : "Create Repair Job Card"}
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* CAMERA SCANNER FOR OPEN REPAIR JOB CARD MODAL */}
+      <CameraImeiScanner
+        isOpen={modalCameraOpen}
+        onClose={() => setModalCameraOpen(false)}
+        title="Scan Shop Phone IMEI / Barcode"
+        subtitle="Point camera at the PHB sticker or IMEI barcode on the workshop phone"
+        onScan={(code) => {
+          setShopLookupQuery(code);
+          lookupShopPhone(code);
+          setModalCameraOpen(false);
+        }}
+      />
+
+      <RepairJobWorkbench
+        job={workbenchJob}
+        staffList={staffList}
+        parts={parts}
+        currentUser={user}
+        initialSubModal={workbenchSubModal}
+        onClose={() => setWorkbenchJobId(null)}
+        onRefresh={loadData}
+        onSuccess={(msg) => {
+          setSuccess(msg);
+          setTimeout(() => setSuccess(null), 4000);
+        }}
+        onError={(msg) => setError(msg)}
+      />
     </>
   );
 }

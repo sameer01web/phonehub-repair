@@ -3,6 +3,7 @@ import type {
   Device,
   Shipment,
   Job,
+  CustomerJobSummary,
   JobAssignment,
   Inspection,
   QcCheck,
@@ -57,20 +58,35 @@ export function formatDeviceStatus(status?: string | null): string {
  */
 export async function getDevices(search = "", statusFilter = ""): Promise<Device[]> {
   if (!supabase) return [];
-  let query = supabase.from("devices").select("*").order("created_at", { ascending: false });
+  const pageSize = 1000;
+  const allRows: any[] = [];
 
-  if (statusFilter && statusFilter !== "all") {
-    const norm = normalizeDeviceStatus(statusFilter);
-    query = query.or(`status.eq.${norm},status.eq.${statusFilter}`);
+  for (let from = 0; ; from += pageSize) {
+    let query = supabase
+      .from("devices")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .range(from, from + pageSize - 1);
+
+    if (statusFilter && statusFilter !== "all") {
+      const norm = normalizeDeviceStatus(statusFilter);
+      query = query.or(`status.eq.${norm},status.eq.${statusFilter}`);
+    }
+
+    if (search.trim()) {
+      query = query.or(
+        `brand.ilike.%${search}%,model.ilike.%${search}%,imei.ilike.%${search}%,serial_number.ilike.%${search}%`
+      );
+    }
+
+    const { data, error } = await query;
+    if (error) throw error;
+    const batch = data || [];
+    allRows.push(...batch);
+    if (batch.length < pageSize) break;
   }
 
-  if (search.trim()) {
-    query = query.or(`brand.ilike.%${search}%,model.ilike.%${search}%,imei.ilike.%${search}%,serial_number.ilike.%${search}%`);
-  }
-
-  const { data, error } = await query;
-  if (error) throw error;
-  return (data || []).map((d: any) => {
+  return allRows.map((d: any) => {
     let parsedColor = d.color;
     let parsedStorage = d.storage_capacity;
     let parsedIssue = d.initial_issue;
@@ -84,9 +100,18 @@ export async function getDevices(search = "", statusFilter = ""): Promise<Device
       if (matchIssue && !parsedIssue) parsedIssue = matchIssue[1].trim();
     }
 
+    const isNoIssue = !parsedIssue || parsedIssue.toLowerCase() === "no issue (ready)";
+    const resolvedLoc = d.custody_location || "owner_main";
+    const resolvedStatus =
+      isNoIssue && resolvedLoc === "owner_main" && d.status === "in_repair"
+        ? "ready_for_sale"
+        : d.status;
+
     return {
       ...d,
+      status: resolvedStatus,
       imei1: d.imei || d.imei1,
+      custody_location: resolvedLoc,
       color: parsedColor || "Black",
       storage_capacity: parsedStorage || "128GB",
       initial_issue: parsedIssue || null,
@@ -120,6 +145,7 @@ export async function getDevice(id: string): Promise<Device | null> {
   return {
     ...data,
     imei1: data.imei || data.imei1,
+    custody_location: data.custody_location || "owner_main",
     color: parsedColor || "Black",
     storage_capacity: parsedStorage || "128GB",
     initial_issue: parsedIssue || null,
@@ -153,7 +179,8 @@ export async function createDevice(device: Omit<Device, "id" | "created_at" | "u
     }
   }
 
-  const cleanStatus = normalizeDeviceStatus(device.status || "received");
+  const isNoIssueReady = (device.initial_issue || "").trim().toLowerCase() === "no issue (ready)";
+  const cleanStatus = isNoIssueReady ? "ready_for_sale" : normalizeDeviceStatus(device.status || "received");
 
   // Construct structured metadata in notes to guarantee schema safety
   const metaParts: string[] = [];
@@ -183,6 +210,17 @@ export async function createDevice(device: Omit<Device, "id" | "created_at" | "u
     .single();
 
   if (error) throw error;
+
+  // Ensure ready_for_sale is persisted even if a DB insert trigger defaults status
+  if (cleanStatus === "ready_for_sale" && data?.status !== "ready_for_sale") {
+    const { data: fixed } = await supabase
+      .from("devices")
+      .update({ status: "ready_for_sale" })
+      .eq("id", data.id)
+      .select()
+      .single();
+    if (fixed) Object.assign(data, fixed);
+  }
 
   // Log intake in device timeline
   await addDeviceTimelineEvent(
@@ -292,6 +330,7 @@ export async function updateDevice(id: string, updates: Partial<Device>): Promis
   return {
     ...data,
     imei1: data.imei,
+    custody_location: data.custody_location || "owner_main",
     color: parsedColor || "Black",
     storage_capacity: parsedStorage || "128GB",
     initial_issue: parsedIssue || null,
@@ -367,14 +406,16 @@ export async function bulkImportDevices(
     condition?: string;
     purchase_cost?: number;
     initial_issue?: string;
+    status?: string;
     notes?: string;
     shipment_id?: string;
   }>
-): Promise<{ successCount: number; errors: string[] }> {
+): Promise<{ successCount: number; errors: string[]; createdDevices: Device[] }> {
   if (!supabase) throw new Error("Supabase is not configured.");
 
   let successCount = 0;
   const errors: string[] = [];
+  const createdDevices: Device[] = [];
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
@@ -383,7 +424,7 @@ export async function bulkImportDevices(
         errors.push(`Row ${i + 1}: Missing brand or model.`);
         continue;
       }
-      await createDevice({
+      const created = await createDevice({
         brand: row.brand.trim(),
         model: row.model.trim(),
         imei1: row.imei1?.trim() || row.imei?.trim() || null,
@@ -392,18 +433,19 @@ export async function bulkImportDevices(
         storage_capacity: row.storage_capacity?.trim() || "128GB",
         condition: row.condition?.trim() || "Good",
         initial_issue: row.initial_issue?.trim() || null,
-        status: "received",
+        status: (row.status as any) || "received",
         purchase_cost: Number(row.purchase_cost || 0),
         notes: row.notes?.trim() || null,
         shipment_id: row.shipment_id || null,
       });
+      createdDevices.push(created);
       successCount++;
     } catch (err: any) {
       errors.push(`Row ${i + 1} (${row.brand} ${row.model || "Handset"}): ${err?.message || "Import failed"}`);
     }
   }
 
-  return { successCount, errors };
+  return { successCount, errors, createdDevices };
 }
 
 /**
@@ -634,7 +676,7 @@ export async function recordInspection(
   const speakerStatus = (checklist.speakers === false || checklist.microphone === false) ? "Defective" : "Working";
   const chargingStatus = checklist.charging === false ? "Defective" : "Working";
   const networkStatus = (checklist.network === false || checklist.wifi_bluetooth === false) ? "Defective" : "Working";
-  const inspectionResult = defects.length > 0 ? "needs_repair" : "passed";
+  const inspectionResult = defects.length > 0 ? "failed" : "passed";
 
   const { data, error } = await supabase
     .from("inspections")
@@ -658,16 +700,19 @@ export async function recordInspection(
 
   if (error) throw error;
 
-  // Update device condition and transition to 'in_repair' or 'ready_for_sale'
+  // Transition defective devices to 'in_repair'.
+  // Devices with 0 defects stay 'received' so they MUST still pass mandatory QC release before returning to Owner.
   await updateDevice(deviceId, {
-    status: defects.length > 0 ? "in_repair" : "ready_for_sale",
+    status: defects.length > 0 ? "in_repair" : "received",
   });
 
   await addDeviceTimelineEvent(
     deviceId,
     "inspection",
     "Intake Inspection Completed",
-    `Assigned Grade "${grade}". Found ${defects.length} defect(s): ${defects.join(", ") || "None"}.`
+    defects.length > 0
+      ? `Assigned Grade "${grade}". Found ${defects.length} defect(s): ${defects.join(", ")}. Routed to Repair.`
+      : `Assigned Grade "${grade}". No repair defects found — awaiting mandatory QC release check.`
   );
 
   return {
@@ -681,52 +726,225 @@ export async function recordInspection(
   };
 }
 
+function mapCustomerJobSummary(raw: any): CustomerJobSummary | undefined {
+  if (!raw) return undefined;
+  const cjob = Array.isArray(raw) ? raw[0] : raw;
+  if (!cjob || !cjob.id) return undefined;
+  const pm = Array.isArray(cjob.phone_models) ? cjob.phone_models[0] : cjob.phone_models;
+  return {
+    id: cjob.id,
+    job_code: cjob.job_code,
+    job_type: cjob.job_type,
+    brand: pm?.brand || null,
+    model_name: cjob.model_name || pm?.name || "",
+    imei1: cjob.imei1 || "",
+    imei2: cjob.imei2 || null,
+    serial_number: cjob.serial_number || null,
+    branch_code: cjob.branch_code || null,
+    customer_id: cjob.customer_id || null,
+    customer_name: cjob.customer_name || null,
+    customer_phone: cjob.customer_phone || null,
+    customer_email: cjob.customer_email || null,
+    condition_notes: cjob.condition_notes || null,
+    initial_problems: cjob.initial_problems || null,
+    credential_consent: Boolean(cjob.credential_consent),
+    status: cjob.status || "customer_intake",
+    created_at: cjob.created_at,
+  };
+}
+
 /**
- * Fetch Job Cards with linked device and assignments
+ * Fetch active Customer Phone jobs (`public.jobs` where `job_type = 'customer'`)
+ */
+export async function getCustomerPhoneJobs(): Promise<CustomerJobSummary[]> {
+  if (!supabase) return [];
+  const res = await supabase
+    .from("jobs")
+    .select(`
+      id,
+      job_code,
+      job_type,
+      model_name,
+      imei1,
+      imei2,
+      serial_number,
+      branch_code,
+      customer_id,
+      customer_name,
+      customer_phone,
+      customer_email,
+      condition_notes,
+      initial_problems,
+      credential_consent,
+      status,
+      created_at,
+      phone_models (
+        brand,
+        name
+      )
+    `)
+    .eq("job_type", "customer")
+    .order("created_at", { ascending: false });
+
+  let rawRows = res.data;
+  if (res.error) {
+    const fallback = await supabase
+      .from("jobs")
+      .select("*")
+      .eq("job_type", "customer")
+      .order("created_at", { ascending: false });
+    if (fallback.error) throw fallback.error;
+    rawRows = fallback.data;
+  }
+
+  return (rawRows || [])
+    .map((r: any) => mapCustomerJobSummary(r))
+    .filter(Boolean) as CustomerJobSummary[];
+}
+
+/**
+ * Fetch Job Cards with linked shop device OR linked customer job, plus assignments
  */
 export async function getJobCards(statusFilter = ""): Promise<Job[]> {
   if (!supabase) return [];
-  let query = supabase
-    .from("job_cards")
-    .select(`
-      id,
-      job_number,
-      device_id,
-      complaint,
-      diagnosis,
-      status,
-      priority,
-      estimated_cost,
-      created_at,
-      updated_at,
-      devices (
-        id,
-        brand,
-        model,
-        imei,
-        status
-      ),
-      job_assignments (
-        id,
-        job_card_id,
-        technician_id,
-        assigned_at,
-        completed_at,
-        notes
-      )
-    `)
-    .order("created_at", { ascending: false });
 
-  if (statusFilter && statusFilter !== "all") {
-    const cleanStatus = normalizeJobStatus(statusFilter);
-    query = query.eq("status", cleanStatus);
+  const runQuery = async (withCustomerFields: boolean) => {
+    const selectCols = withCustomerFields
+      ? `
+        id,
+        job_number,
+        device_id,
+        customer_job_id,
+        complaint,
+        diagnosis,
+        status,
+        priority,
+        estimated_cost,
+        labor_cost,
+        final_cost,
+        completed_at,
+        created_at,
+        updated_at,
+        devices (
+          id,
+          brand,
+          model,
+          imei,
+          barcode_code,
+          custody_location,
+          status
+        ),
+        jobs (
+          id,
+          job_code,
+          job_type,
+          model_name,
+          imei1,
+          imei2,
+          serial_number,
+          branch_code,
+          customer_id,
+          customer_name,
+          customer_phone,
+          customer_email,
+          condition_notes,
+          initial_problems,
+          credential_consent,
+          status,
+          created_at,
+          phone_models (
+            brand,
+            name
+          )
+        ),
+        job_assignments!job_assignments_job_card_id_fkey (
+          id,
+          job_card_id,
+          technician_id,
+          assigned_at,
+          completed_at,
+          notes,
+          labor_cost
+        )
+      `
+      : `
+        id,
+        job_number,
+        device_id,
+        complaint,
+        diagnosis,
+        status,
+        priority,
+        estimated_cost,
+        created_at,
+        updated_at,
+        devices (
+          id,
+          brand,
+          model,
+          imei,
+          status
+        ),
+        job_assignments!job_assignments_job_card_id_fkey (
+          id,
+          job_card_id,
+          technician_id,
+          assigned_at,
+          completed_at,
+          notes
+        )
+      `;
+
+    let q = supabase!
+      .from("job_cards")
+      .select(selectCols)
+      .order("created_at", { ascending: false });
+
+    if (statusFilter && statusFilter !== "all") {
+      const cleanStatus = normalizeJobStatus(statusFilter);
+      q = q.eq("status", cleanStatus);
+    }
+
+    return q;
+  };
+
+  let { data, error } = await runQuery(true);
+  if (error) {
+    // Graceful fallback if migration 018 has not been applied yet
+    const fallback = await runQuery(false);
+    if (fallback.error) throw fallback.error;
+    data = fallback.data;
   }
 
-  const { data, error } = await query;
-  if (error) throw error;
+  // Fetch issued parts from stock_ledger in one query so parts_cost / hasPart is always accurate
+  const partsCostByJob = new Map<string, number>();
+  const partsCountByJob = new Map<string, number>();
+  try {
+    const jobIds = (data || []).map((j: any) => j.id).filter(Boolean);
+    if (jobIds.length > 0) {
+      const { data: ledgerRows } = await supabase
+        .from("stock_ledger")
+        .select("job_card_id, quantity, unit_cost")
+        .eq("movement_type", "issue")
+        .in("job_card_id", jobIds);
+      for (const lr of ledgerRows || []) {
+        const jid = lr.job_card_id;
+        if (!jid) continue;
+        const qty = Math.abs(Number(lr.quantity || 0));
+        const cost = qty * Number(lr.unit_cost || 0);
+        partsCostByJob.set(jid, (partsCostByJob.get(jid) || 0) + cost);
+        partsCountByJob.set(jid, (partsCountByJob.get(jid) || 0) + qty);
+      }
+    }
+  } catch {
+    // Non-fatal if stock_ledger is inaccessible
+  }
 
   return (data || []).map((j: any) => {
     const dev = Array.isArray(j.devices) ? j.devices[0] : j.devices;
+    const customerJob = mapCustomerJobSummary(j.jobs);
+    const isCustomer = Boolean(j.customer_job_id || customerJob);
+
     const assignments = (j.job_assignments || []).map((a: any) => ({
       id: a.id,
       job_id: a.job_card_id,
@@ -766,23 +984,55 @@ export async function getJobCards(statusFilter = ""): Promise<Job[]> {
     } catch {}
 
     const totalLabor = assignments.reduce((acc: number, cur: any) => acc + (cur.labor_cost || 0), 0);
+    const resolvedLabor = Math.max(Number(j.labor_cost || 0), totalLabor);
+    const fallbackLabel = customerJob
+      ? `${customerJob.brand ? `${customerJob.brand} ` : ""}${customerJob.model_name}`
+      : `#${j.job_number || j.id.slice(0, 8)}`;
+
+    let resolvedPartsCost = partsCostByJob.get(j.id) || 0;
+    let resolvedPartsCount = partsCountByJob.get(j.id) || 0;
+    if (resolvedPartsCount === 0) {
+      try {
+        const rawLocalParts = localStorage.getItem(`phonehub_parts_issued_${j.id}`);
+        if (rawLocalParts) {
+          const parsedLocal = JSON.parse(rawLocalParts);
+          if (Array.isArray(parsedLocal) && parsedLocal.length > 0) {
+            resolvedPartsCount = parsedLocal.reduce(
+              (acc: number, p: any) => acc + Math.abs(Number(p.quantity || 1)),
+              0
+            );
+            resolvedPartsCost = parsedLocal.reduce(
+              (acc: number, p: any) => acc + Math.abs(Number(p.quantity || 1)) * Number(p.unit_cost || 0),
+              0
+            );
+          }
+        }
+      } catch {}
+    }
 
     return {
       id: j.id,
       job_number: j.job_number,
-      device_id: j.device_id,
-      title: j.complaint ? `Repair: ${j.complaint.slice(0, 30)}` : `Job #${j.job_number || j.id.slice(0, 8)}`,
+      device_id: j.device_id ?? null,
+      customer_job_id: j.customer_job_id ?? customerJob?.id ?? null,
+      is_customer_job: isCustomer,
+      title: j.complaint ? `Repair: ${j.complaint.slice(0, 30)}` : `Job ${fallbackLabel}`,
       description: j.diagnosis || j.complaint || null,
       complaint: j.complaint,
       diagnosis: j.diagnosis,
       status: j.status,
       priority: j.priority,
       estimated_cost: Number(j.estimated_cost || 0),
-      actual_labor_cost: Number(j.final_cost || totalLabor || 0),
+      parts_cost: resolvedPartsCost,
+      parts_used: resolvedPartsCount > 0 ? new Array(resolvedPartsCount).fill({}) : [],
+      labor_cost: resolvedLabor,
+      final_cost: Number(j.final_cost || 0),
+      actual_labor_cost: resolvedLabor || (isCustomer ? 0 : Number(j.final_cost || 0)),
       created_by: null,
       created_at: j.created_at,
-      completed_at: j.updated_at,
+      completed_at: j.completed_at || j.updated_at,
       device: dev ? { ...dev, imei1: dev.imei } : undefined,
+      customer_job: customerJob,
       assignments,
     };
   });
@@ -893,6 +1143,45 @@ export async function createJobCard(job: {
 }
 
 /**
+ * Open a linked Repair Job Card for a Customer Phone (`public.jobs` -> `public.job_cards`)
+ * Never touches `public.devices` (shop inventory).
+ */
+export async function openCustomerRepairJobCard(params: {
+  customer_job_id: string;
+  complaint?: string | null;
+  diagnosis?: string | null;
+  priority?: string;
+  estimated_cost?: number;
+  technician_id?: string | null;
+  task_name?: string | null;
+  labor_cost?: number;
+}): Promise<{ job_card_id: string; job_number: string; customer_job_id: string; job_code: string; status: string }> {
+  if (!supabase) throw new Error("Supabase is not configured.");
+  const { data, error } = await supabase.rpc("open_customer_job_card", {
+    p_customer_job_id: params.customer_job_id,
+    p_complaint: params.complaint?.trim() || null,
+    p_diagnosis: params.diagnosis?.trim() || null,
+    p_priority: normalizeJobPriority(params.priority),
+    p_estimated_cost: Number(params.estimated_cost || 0),
+    p_technician_id: params.technician_id || null,
+    p_task_name: params.task_name?.trim() || "Initial Diagnostics & Repair",
+    p_labor_cost: Number(params.labor_cost || 0),
+  });
+
+  if (error) {
+    const msg = (error.message || "").toLowerCase();
+    if (error.code === "PGRST202" || msg.includes("could not find the function")) {
+      throw new Error(
+        "Database migration 018_customer_job_card_integration.sql must be applied in Supabase SQL Editor to open Customer Repair Job Cards."
+      );
+    }
+    throw new Error(error.message);
+  }
+
+  return data as any;
+}
+
+/**
  * Assign a technician to a task under a Job Card
  */
 export async function assignTechnicianToJob(
@@ -905,8 +1194,26 @@ export async function assignTechnicianToJob(
   let assignmentId = `asgn_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
   if (supabase) {
-    try {
-      const { data, error } = await supabase
+    let inserted: any = null;
+    let insertErr: any = null;
+
+    const firstTry = await supabase
+      .from("job_assignments")
+      .insert({
+        job_card_id: jobId,
+        technician_id: technicianId,
+        assigned_at: timestamp,
+        notes: taskName,
+        labor_cost: Number(laborCost || 0),
+      })
+      .select()
+      .maybeSingle();
+
+    inserted = firstTry.data;
+    insertErr = firstTry.error;
+
+    if (insertErr && (insertErr.code === "42703" || (insertErr.message || "").toLowerCase().includes("labor_cost"))) {
+      const retry = await supabase
         .from("job_assignments")
         .insert({
           job_card_id: jobId,
@@ -916,13 +1223,25 @@ export async function assignTechnicianToJob(
         })
         .select()
         .maybeSingle();
+      inserted = retry.data;
+      insertErr = retry.error;
+    }
 
-      if (!error && data?.id) {
-        assignmentId = data.id;
-      }
-      await supabase.from("job_cards").update({ status: "in_progress" }).eq("id", jobId);
-    } catch (dbErr) {
-      console.warn("Non-fatal: could not write assignment to DB, caching locally:", dbErr);
+    if (insertErr) {
+      throw new Error(insertErr.message || "Could not assign technician to Job Card.");
+    }
+
+    if (inserted?.id) {
+      assignmentId = inserted.id;
+    }
+
+    const { error: statusErr } = await supabase
+      .from("job_cards")
+      .update({ status: "in_progress", updated_at: timestamp })
+      .eq("id", jobId);
+
+    if (statusErr) {
+      throw new Error(statusErr.message || "Technician assigned, but failed to move Job Card to In Repair.");
     }
   }
 
@@ -939,16 +1258,161 @@ export async function assignTechnicianToJob(
     notes: taskName,
   };
 
-  // Cache locally in localStorage for 100% resilience against RLS / network failure
+  if (!supabase) {
+    try {
+      const key = `phonehub_job_assignments_${jobId}`;
+      const raw = localStorage.getItem(key);
+      const list = raw ? JSON.parse(raw) : [];
+      list.push(newAssignment);
+      localStorage.setItem(key, JSON.stringify(list));
+    } catch {}
+  }
+
+  return newAssignment;
+}
+
+/**
+ * Remove a technician assignment from a Job Card
+ */
+export async function removeTechnicianAssignment(
+  assignmentId: string,
+  jobId: string
+): Promise<void> {
+  if (supabase) {
+    const { error } = await supabase
+      .from("job_assignments")
+      .delete()
+      .eq("id", assignmentId);
+    if (error) {
+      throw new Error(error.message || "Failed to remove technician assignment.");
+    }
+  }
+
   try {
     const key = `phonehub_job_assignments_${jobId}`;
     const raw = localStorage.getItem(key);
-    const list = raw ? JSON.parse(raw) : [];
-    list.push(newAssignment);
-    localStorage.setItem(key, JSON.stringify(list));
-  } catch {}
+    if (raw) {
+      const list = JSON.parse(raw);
+      if (Array.isArray(list)) {
+        localStorage.setItem(
+          key,
+          JSON.stringify(list.filter((a: any) => a.id !== assignmentId))
+        );
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
 
-  return newAssignment;
+export interface TechReworkLog {
+  id: string;
+  job_card_id: string;
+  job_number?: string;
+  technician_id: string;
+  technician_name?: string;
+  action: "rework" | "transfer";
+  remark: string;
+  transferred_to_id?: string;
+  transferred_to_name?: string;
+  created_at: string;
+}
+
+const TECH_REWORK_LOGS_KEY = "phonehub_tech_rework_logs_v1";
+
+export function loadTechReworkLogs(): TechReworkLog[] {
+  try {
+    const raw = localStorage.getItem(TECH_REWORK_LOGS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function recordTechReworkReturn(params: {
+  jobId: string;
+  jobNumber?: string;
+  deviceId?: string | null;
+  technicianId: string;
+  technicianName?: string;
+  action: "rework" | "transfer";
+  remark: string;
+  transferredToId?: string;
+  transferredToName?: string;
+}): Promise<TechReworkLog> {
+  const entry: TechReworkLog = {
+    id: `rework_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    job_card_id: params.jobId,
+    job_number: params.jobNumber,
+    technician_id: params.technicianId,
+    technician_name: params.technicianName,
+    action: params.action,
+    remark: params.remark.trim(),
+    transferred_to_id: params.transferredToId,
+    transferred_to_name: params.transferredToName,
+    created_at: new Date().toISOString(),
+  };
+
+  try {
+    const existing = loadTechReworkLogs();
+    localStorage.setItem(
+      TECH_REWORK_LOGS_KEY,
+      JSON.stringify([entry, ...existing].slice(0, 500))
+    );
+  } catch {
+    // ignore
+  }
+
+  if (supabase) {
+    // Move job back to in_progress
+    await supabase
+      .from("job_cards")
+      .update({ status: "in_progress", updated_at: entry.created_at })
+      .eq("id", params.jobId);
+
+    // Record failed QC check for audit & performance tracking
+    try {
+      const authUser = (await supabase.auth.getUser()).data.user;
+      const reasonPrefix =
+        params.action === "transfer"
+          ? `[Tech Transfer: ${params.technicianName || "Tech"} → ${params.transferredToName || "New Tech"}]`
+          : `[Tech Rework: ${params.technicianName || "Tech"}]`;
+      await supabase.from("qc_checks").insert({
+        job_card_id: params.jobId,
+        device_id: params.deviceId || null,
+        stage: "qc2",
+        result: "fail",
+        is_passed: false,
+        failure_reason: `${reasonPrefix} ${entry.remark}`,
+        rework_notes: entry.remark,
+        checked_by: authUser?.id || null,
+      });
+    } catch {
+      // non-blocking if qc_checks schema differs
+    }
+
+    if (params.deviceId) {
+      try {
+        await supabase.from("device_timeline").insert({
+          device_id: params.deviceId,
+          event_type: params.action === "transfer" ? "tech_transferred" : "tech_rework_returned",
+          title:
+            params.action === "transfer"
+              ? "Repair Transferred to Another Technician"
+              : "Returned to Technician for Rework",
+          description:
+            params.action === "transfer"
+              ? `Job #${params.jobNumber || ""} transferred from ${params.technicianName || "Technician"} to ${params.transferredToName || "New Technician"}. Remark: ${entry.remark}`
+              : `Job #${params.jobNumber || ""} returned to ${params.technicianName || "Technician"} for rework. Remark: ${entry.remark}`,
+        });
+      } catch {
+        // non-blocking
+      }
+    }
+  }
+
+  return entry;
 }
 
 /**
@@ -975,6 +1439,26 @@ export async function updateJobCardStatus(jobId: string, status: string): Promis
       // Ignore if completed_at column does not exist
     }
   }
+}
+
+/**
+ * Update active repair job card complaint (Repair Jobs workflow only).
+ * Preserves devices.notes and historical closed complaints.
+ */
+export async function updateJobCardComplaint(jobId: string, complaint: string): Promise<void> {
+  if (!supabase) throw new Error("Supabase is not configured.");
+  const trimmed = complaint.trim();
+  if (!trimmed) {
+    throw new Error("Repair complaint / issue cannot be empty.");
+  }
+  const { error } = await supabase
+    .from("job_cards")
+    .update({
+      complaint: trimmed,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", jobId);
+  if (error) throw error;
 }
 
 const STAFF_STATUS_KEY = "phonehub_staff_status_overrides";
@@ -1057,10 +1541,18 @@ export async function getStaffProfiles(): Promise<Profile[]> {
   const deletedIds = getDeletedStaffIds();
   if (!supabase) return [];
   try {
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from("profiles")
-      .select("id, full_name, role, is_active")
+      .select("id, full_name, role, email, is_active")
       .order("full_name", { ascending: true });
+    if (error) {
+      const fb = await supabase
+        .from("profiles")
+        .select("id, full_name, role, is_active")
+        .order("full_name", { ascending: true });
+      data = fb.data as any;
+      error = fb.error;
+    }
     if (!error && data) {
       return (data as Profile[])
         .filter((p) => !deletedIds.includes(p.id) && !p.full_name?.startsWith("[DELETED]"))
@@ -1148,72 +1640,6 @@ export async function deleteStaffProfile(staffId: string): Promise<{ success: bo
 }
 
 /**
- * Open a Repair Job Card directly with handset intake details
- */
-export async function createJobCardWithDevice(params: {
-  brand: string;
-  model: string;
-  imei?: string | null;
-  color?: string | null;
-  condition?: string | null;
-  complaint: string;
-  diagnosis?: string | null;
-  priority?: string;
-  estimated_cost?: number;
-  internal_notes?: string | null;
-  technician_id?: string | null;
-  task_name?: string | null;
-  labor_cost?: number;
-}): Promise<Job> {
-  if (!supabase) throw new Error("Supabase is not configured.");
-
-  // 1. Create or register device for repair
-  const device = await createDevice({
-    brand: params.brand.trim(),
-    model: params.model.trim(),
-    imei1: params.imei?.trim() || null,
-    serial_number: null,
-    color: params.color?.trim() || "Black",
-    condition: params.condition?.trim() || "Good",
-    status: "in_repair",
-    purchase_cost: 0,
-    notes: params.internal_notes?.trim() || null,
-  });
-
-  // 2. Create job card linked to the new device
-  const job = await createJobCard({
-    device_id: device.id,
-    title: `Repair: ${params.brand.trim()} ${params.model.trim()}`,
-    complaint: params.complaint.trim(),
-    diagnosis: params.diagnosis?.trim() || undefined,
-    priority: params.priority || "Normal",
-    estimated_cost: Number(params.estimated_cost || 0),
-  });
-
-  // 3. If initial technician assignment provided, assign immediately
-  if (params.technician_id) {
-    try {
-      await assignTechnicianToJob(
-        job.id,
-        params.technician_id,
-        params.task_name?.trim() || "Initial Diagnostics & Repair",
-        Number(params.labor_cost || 0)
-      );
-    } catch (err) {
-      console.warn("Initial technician assignment warning:", err);
-    }
-  }
-
-  return {
-    ...job,
-    device: {
-      ...device,
-      imei1: device.imei,
-    },
-  };
-}
-
-/**
  * Fetch spare parts issued to a specific repair job card via FIFO
  */
 export async function getJobIssuedParts(jobId: string): Promise<StockLedgerEntry[]> {
@@ -1229,7 +1655,7 @@ export async function getJobIssuedParts(jobId: string): Promise<StockLedgerEntry
 
   if (!supabase) return localList;
   try {
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from("stock_ledger")
       .select(`
         id,
@@ -1247,6 +1673,18 @@ export async function getJobIssuedParts(jobId: string): Promise<StockLedgerEntry
       .eq("job_card_id", jobId)
       .eq("movement_type", "issue")
       .order("created_at", { ascending: false });
+
+    if (error) {
+      console.warn("getJobIssuedParts join query failed, retrying without join:", error.message);
+      const retry = await supabase
+        .from("stock_ledger")
+        .select("id, spare_part_id, movement_type, quantity, unit_cost, job_card_id, created_at")
+        .eq("job_card_id", jobId)
+        .eq("movement_type", "issue")
+        .order("created_at", { ascending: false });
+      data = retry.data as any;
+      error = retry.error;
+    }
 
     if (!error && data && data.length > 0) {
       const dbEntries: StockLedgerEntry[] = data.map((l: any) => {
@@ -1296,30 +1734,113 @@ export async function getJobIssuedParts(jobId: string): Promise<StockLedgerEntry
 }
 
 /**
- * Fetch QC Checks
+ * Fetch QC Checks (both shop-owned device QC and customer repair Job Card QC)
  */
 export async function getQcChecks(deviceId?: string): Promise<QcCheck[]> {
   if (!supabase) return [];
-  let query = supabase.from("qc_checks").select("*").order("checked_at", { ascending: false });
-  if (deviceId) {
-    query = query.eq("device_id", deviceId);
+
+  const runQcQuery = async (withCustomerJoin: boolean) => {
+    let q = supabase!
+      .from("qc_checks")
+      .select(
+        withCustomerJoin
+          ? `
+            *,
+            jobs (
+              id,
+              job_code,
+              job_type,
+              model_name,
+              imei1,
+              serial_number,
+              branch_code,
+              customer_name,
+              customer_phone,
+              status,
+              phone_models (
+                brand,
+                name
+              )
+            )
+          `
+          : "*"
+      )
+      .order("checked_at", { ascending: false });
+
+    if (deviceId) {
+      q = q.eq("device_id", deviceId);
+    }
+    return q;
+  };
+
+  let { data, error } = await runQcQuery(true);
+  if (error) {
+    const fallback = await runQcQuery(false);
+    if (fallback.error) throw fallback.error;
+    data = fallback.data;
   }
-  const { data, error } = await query;
-  if (error) throw error;
 
   return (data || []).map((q: any) => ({
     id: q.id,
-    device_id: q.device_id,
-    job_card_id: q.job_card_id,
+    device_id: q.device_id ?? null,
+    customer_job_id: q.customer_job_id ?? null,
+    job_card_id: q.job_card_id ?? null,
+    assembly_test: q.assembly_test ?? null,
+    checklist: q.checklist ?? null,
     failure_reason: q.failure_reason,
     rework_notes: q.rework_notes,
     checked_at: q.checked_at,
     is_passed: q.overall_result ? q.overall_result.toLowerCase() === "passed" : !q.failure_reason,
+    customer_job: mapCustomerJobSummary(q.jobs),
   }));
 }
 
 /**
- * Record a Quality Control inspection
+ * Record mandatory Quality Control check for a Customer Phone Repair Job Card (`record_customer_qc_check` RPC)
+ */
+export async function recordCustomerQcCheck(
+  jobCardId: string,
+  passed: boolean,
+  failureReason = "",
+  reworkNotes = "",
+  checklist: Record<string, boolean> = {}
+): Promise<QcCheck> {
+  if (!supabase) throw new Error("Supabase is not configured.");
+
+  const { data, error } = await supabase.rpc("record_customer_qc_check", {
+    p_job_card_id: jobCardId,
+    p_passed: passed,
+    p_failure_reason: passed ? null : failureReason.trim() || "Quality check failed",
+    p_rework_notes: passed ? null : reworkNotes.trim() || null,
+    p_checklist: checklist,
+  });
+
+  if (error) {
+    const msg = (error.message || "").toLowerCase();
+    if (error.code === "PGRST202" || msg.includes("could not find the function")) {
+      throw new Error(
+        "Database migration 018_customer_job_card_integration.sql must be applied in Supabase SQL Editor to record Customer QC."
+      );
+    }
+    throw new Error(error.message);
+  }
+
+  return {
+    id: data?.qc_id || `qc_${Date.now()}`,
+    device_id: null,
+    customer_job_id: data?.customer_job_id || null,
+    job_card_id: jobCardId,
+    checklist,
+    assembly_test: Boolean(checklist.assembly_clean ?? checklist.assembly_test ?? passed),
+    failure_reason: passed ? null : failureReason || "Quality check failed",
+    rework_notes: passed ? null : reworkNotes || null,
+    checked_at: new Date().toISOString(),
+    is_passed: passed,
+  };
+}
+
+/**
+ * Record a Quality Control inspection for a Shop-Owned Device
  */
 export async function recordQcCheck(
   deviceId: string,
@@ -1329,6 +1850,9 @@ export async function recordQcCheck(
   reworkNotes = ""
 ): Promise<QcCheck> {
   if (!supabase) throw new Error("Supabase is not configured.");
+  if (!deviceId) {
+    throw new Error("Target shop device is required; use recordCustomerQcCheck for customer phones.");
+  }
 
   const authUser = (await supabase.auth.getUser()).data.user;
   const overallResult = passed ? "passed" : "rework";

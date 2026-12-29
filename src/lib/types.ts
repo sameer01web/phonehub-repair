@@ -19,6 +19,7 @@ export type TechnicianSpecialization =
 export type Profile = {
   id: string;
   full_name: string;
+  email?: string | null;
   role: string;
   is_active: boolean;
   specialization?: TechnicianSpecialization | string;
@@ -26,6 +27,7 @@ export type Profile = {
 };
 
 // 1. DEVICES & SHIPMENTS
+export type DeviceCustodyLocation = 'owner_main' | 'workshop';
 export type DeviceCondition = 'Brand New' | 'Like New' | 'Excellent' | 'Good' | 'Fair' | 'Damaged' | 'Scrap';
 export type DeviceStatus =
   | 'received'
@@ -41,6 +43,10 @@ export type Device = {
   imei?: string | null;
   imei1?: string | null;
   imei2?: string | null;
+  barcode_code?: string | null;
+  custody_location?: DeviceCustodyLocation | string;
+  current_holder_id?: string | null;
+  last_handover_at?: string | null;
   serial_number: string | null;
   brand: string;
   model: string;
@@ -57,6 +63,16 @@ export type Device = {
   created_by?: string | null;
   created_at: string;
   updated_at?: string;
+};
+
+export type DeviceHandoverItem = {
+  id: string;
+  handover_id: string;
+  device_id: string;
+  status: 'pending' | 'accepted' | 'disputed';
+  dispute_reason?: string | null;
+  created_at: string;
+  devices?: Device | Device[];
 };
 
 export type DeviceCostSummary = {
@@ -128,10 +144,33 @@ export type Inspection = {
 export type JobPriority = 'Low' | 'Normal' | 'High' | 'Urgent';
 export type JobStatus = 'open' | 'in_progress' | 'waiting_parts' | 'completed' | 'cancelled';
 
+export type CustomerJobSummary = {
+  id: string;
+  job_code: string;
+  job_type?: 'customer' | 'internal' | string;
+  brand?: string | null;
+  model_name: string;
+  imei1: string;
+  imei2?: string | null;
+  serial_number?: string | null;
+  branch_code?: string | null;
+  customer_id?: string | null;
+  customer_name?: string | null;
+  customer_phone?: string | null;
+  customer_email?: string | null;
+  condition_notes?: string | null;
+  initial_problems?: string | null;
+  credential_consent?: boolean;
+  status: string;
+  created_at?: string;
+};
+
 export type Job = {
   id: string;
   job_number?: number | string;
-  device_id: string;
+  device_id: string | null;
+  customer_job_id?: string | null;
+  is_customer_job?: boolean;
   title: string;
   description: string | null;
   complaint?: string | null;
@@ -151,6 +190,7 @@ export type Job = {
   started_at?: string | null;
   completed_at?: string | null;
   device?: Device;
+  customer_job?: CustomerJobSummary;
   assignments?: JobAssignment[];
 };
 
@@ -174,12 +214,16 @@ export type JobAssignment = {
 // 4. QUALITY CONTROL
 export type QcCheck = {
   id: string;
-  device_id: string;
+  device_id: string | null;
+  customer_job_id?: string | null;
   job_card_id?: string | null;
+  assembly_test?: boolean | null;
+  checklist?: Record<string, boolean> | null;
   failure_reason?: string | null;
   rework_notes?: string | null;
   checked_at: string;
   is_passed?: boolean;
+  customer_job?: CustomerJobSummary;
 };
 
 // 5. INVENTORY & SPARE PARTS
@@ -328,28 +372,153 @@ export type FifoProcessResult = {
   raw_rpc_data?: any;
 };
 
-// 6. ACCESSORIES INVENTORY
-export type AccessoryCategory =
-  | 'Chargers'
-  | 'USB cables'
-  | 'Mobile covers'
-  | 'Tempered glass'
-  | 'Earphones'
-  | 'Power banks'
-  | 'Other mobile accessories'
-  | string;
+// 7. CUSTOMER PHONES MODULE (M11)
+export type CustomerModuleRole =
+  | 'owner'
+  | 'workshop_manager'
+  | 'technician'
+  | 'inventory'
+  | 'qc_inspector'
+  | 'procurement'
+  | 'manager'
+  | 'owner_qc'
+  | 'intake'
+  | 'manager_team';
 
-export interface Accessory {
-  id: string;
+export type AnyRow = Record<string, any>;
+
+export type Field = {
   name: string;
-  category: AccessoryCategory;
-  sku: string;
-  barcode?: string | null;
-  purchase_price: number;
-  selling_price: number;
-  current_stock: number;
-  minimum_stock: number;
-  notes?: string | null;
-  created_at?: string;
-  updated_at?: string;
-}
+  label: string;
+  type?: 'text' | 'number' | 'textarea' | 'date' | 'datetime-local' | 'select' | 'email' | 'checkbox';
+  required?: boolean;
+  options?: string[];
+  helper?: string;
+};
+
+export type ModuleDef = {
+  key: string;
+  code: string;
+  title: string;
+  subtitle: string;
+  table: string;
+  fields: Field[];
+  columns: string[];
+  canAdd?: boolean;
+};
+
+export const labels: Record<string, string> = {
+  id: 'Record ID',
+  job_code: 'Job ID',
+  customer_job_code: 'Customer Job ID',
+  job_card_number: 'Job Card #',
+  repair_status: 'Repair & QC Stage',
+  imei1: 'IMEI 1',
+  imei2: 'IMEI 2',
+  created_at: 'Created',
+  updated_at: 'Updated',
+  model_name: 'Model',
+  branch_id: 'Branch',
+  branch_code: 'Branch',
+  supplier_code: 'Supplier ID',
+  city: 'City',
+  state: 'State',
+  gst_number: 'GST Number',
+  part_code: 'Part Code',
+  invoice_number: 'Invoice No.',
+  compatible_models: 'Compatible Models',
+  customer_name: 'Customer Name',
+  customer_phone: 'Mobile Number',
+  customer_email: 'Customer Email',
+  condition_notes: 'Condition',
+  initial_problems: 'Reported Problems',
+  credential_consent: 'Credential Consent',
+  job_id: 'Job ID',
+  part_id: 'Part',
+  supplier_id: 'Supplier',
+  purchase_id: 'Purchase',
+  engineer_id: 'Engineer',
+  assigned_engineer_id: 'Assigned Engineer',
+  assigned_engineer_name: 'Assigned Engineer',
+  recorded_by: 'Recorded By',
+  qty: 'Quantity',
+  unit_price: 'Unit Price (₹)',
+  status: 'Status',
+  name: 'Name',
+  full_name: 'Full Name',
+  email: 'Email',
+  role: 'Role',
+  is_active: 'Active',
+  notes: 'Notes',
+  description: 'Description',
+  reason: 'Reason',
+  type: 'Type',
+  event_type: 'Event',
+  actor_id: 'Actor',
+  action: 'Action',
+  entity_type: 'Entity',
+  entity_id: 'Entity ID',
+  created_by: 'Created By',
+  assigned_by: 'Assigned By',
+  assigned_to: 'Assigned To',
+  result: 'Result',
+  model_id: 'Model',
+  category_id: 'Category',
+  supplier_name: 'Supplier',
+  part_name: 'Part',
+  received_at: 'Received',
+  batch_code: 'Batch',
+  reference_no: 'Reference',
+  location: 'Location',
+  stock_qty: 'Stock',
+  min_stock: 'Minimum Stock',
+  available_qty: 'Available',
+  total_amount: 'Amount',
+  paid_amount: 'Paid',
+  balance_amount: 'Balance',
+  payment_status: 'Payment',
+  customer_id: 'Customer',
+  phone_number: 'Phone',
+  purchase_code: 'Purchase ID',
+  handover_code: 'Batch ID',
+  qc_stage: 'QC Stage',
+  performed_by: 'Performed By',
+  verified_at: 'Verified',
+  action_type: 'Movement',
+  quantity: 'Qty',
+};
+
+export const prettify = (v: string) =>
+  labels[v] ?? v.replace(/_/g, ' ').replace(/\b\w/g, (x: string) => x.toUpperCase());
+
+export const fmt = (v: any) =>
+  v === null || v === undefined
+    ? '—'
+    : typeof v === 'boolean'
+    ? v
+      ? 'Yes'
+      : 'No'
+    : typeof v === 'object'
+    ? JSON.stringify(v)
+    : String(v);
+
+// 8. BARCODE & LABELS (SHOP-OWNED PHONES)
+export type PhoneLabelRecord = {
+  device: Device;
+  barcode_code: string;
+  has_db_barcode: boolean;
+  imei: string;
+  current_issue: string;
+  initial_issue: string;
+  latest_job: Job | null;
+  latest_qc: QcCheck | null;
+};
+
+export type ResolvedPhoneRecord = {
+  device: Device;
+  current_issue: string;
+  initial_issue: string;
+  latest_job: Job | null;
+  repair_history: Job[];
+  latest_qc: QcCheck | null;
+};

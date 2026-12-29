@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   CheckSquare,
   Search,
@@ -13,13 +14,20 @@ import {
   X,
 } from "lucide-react";
 import { getDevices, recordInspection, getInspections, normalizeDeviceStatus, formatDeviceStatus } from "../lib/repairs";
+import { useAuth } from "../lib/auth";
 import type { Device, Inspection } from "../lib/types";
 import { ChecklistCard, ChecklistToolbar } from "../components/ChecklistCard";
 import CustomSelect from "../components/CustomSelect";
 
 export default function InspectionPage() {
+  const [searchParams] = useSearchParams();
+  const { role: authRole, profile } = useAuth();
+  const activeRole = (authRole || profile?.role || "").toLowerCase();
+  const isOwner = activeRole === "owner";
+
   const [inspections, setInspections] = useState<Inspection[]>([]);
-  const [eligibleDevices, setEligibleDevices] = useState<Device[]>([]);
+  const [workshopQueueDevices, setWorkshopQueueDevices] = useState<Device[]>([]);
+  const [ownerEligibleDevices, setOwnerEligibleDevices] = useState<Device[]>([]);
   const [allDevices, setAllDevices] = useState<Device[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -82,11 +90,14 @@ export default function InspectionPage() {
       ]);
       setInspections(inspList);
       setAllDevices(devList);
-      setEligibleDevices(
-        devList.filter((d) => {
-          const st = normalizeDeviceStatus(d.status);
-          return st !== "ready_for_sale" && st !== "sold";
-        })
+
+      const nonTerminal = devList.filter((d) => {
+        const st = normalizeDeviceStatus(d.status);
+        return st !== "ready_for_sale" && st !== "sold" && st !== "scrapped";
+      });
+      setOwnerEligibleDevices(nonTerminal);
+      setWorkshopQueueDevices(
+        nonTerminal.filter((d) => (d.custody_location || "owner_main") === "workshop")
       );
     } catch (err: any) {
       setError(err?.message || "Failed to load inspections");
@@ -99,17 +110,40 @@ export default function InspectionPage() {
     loadData();
   }, []);
 
+  const modalSelectableDevices = isOwner ? ownerEligibleDevices : workshopQueueDevices;
+
+  function openInspectionModal(deviceId = "") {
+    setSelectedDeviceId(deviceId);
+    setGrade("Good");
+    setNotes("");
+    handlePassAllChecks();
+    setError(null);
+    setShowModal(true);
+  }
+
+  useEffect(() => {
+    const devId = searchParams.get("deviceId");
+    if (devId && modalSelectableDevices.some((d) => d.id === devId)) {
+      openInspectionModal(devId);
+    }
+  }, [searchParams, workshopQueueDevices, ownerEligibleDevices, isOwner]);
+
   function toggleCheck(key: string) {
     setChecklist({ ...checklist, [key]: !checklist[key] });
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!selectedDeviceId) {
-      setError("Please select a target phone to inspect.");
-      return;
-    }
-    setSubmitting(true);
+      if (!selectedDeviceId) {
+        setError("Please select a target phone to inspect.");
+        return;
+      }
+      const chosen = modalSelectableDevices.find((d) => d.id === selectedDeviceId);
+      if (!chosen || (!isOwner && (chosen.custody_location || "owner_main") !== "workshop")) {
+        setError("Only eligible shop-owned devices currently in Workshop custody can be inspected here.");
+        return;
+      }
+      setSubmitting(true);
     setError(null);
     try {
       // Collect failed checks as defects
@@ -122,7 +156,11 @@ export default function InspectionPage() {
 
       await recordInspection(selectedDeviceId, checklist, defects, grade, notes);
       setShowModal(false);
-      setSuccess(`Intake inspection recorded. ${defects.length} defect(s) detected and routed to repair.`);
+      setSuccess(
+        defects.length > 0
+          ? `Intake inspection recorded. ${defects.length} defect(s) detected and routed to repair.`
+          : "Intake inspection recorded with 0 defects. Complete mandatory QC release on Quality Control page (no Job Card needed)."
+      );
       setNotes("");
       setSelectedDeviceId("");
       // Reset checklist
@@ -168,7 +206,7 @@ export default function InspectionPage() {
           <p>Standardized 8-point hardware diagnostic checklist, condition grading, and repair defect tracking.</p>
         </div>
         <div>
-          <button className="primary-btn" onClick={() => setShowModal(true)}>
+          <button className="primary-btn" onClick={() => openInspectionModal()}>
             <Plus size={16} /> New Phone Inspection
           </button>
         </div>
@@ -180,6 +218,124 @@ export default function InspectionPage() {
           <CheckCircle2 size={16} /> {success}
         </div>
       )}
+
+      {/* Workshop Custody Queue: Shop-Owned Phones Pending / Eligible for Inspection */}
+      <div className="panel" style={{ marginBottom: "18px" }}>
+        <div className="panel-toolbar" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: "10px" }}>
+          <div>
+            <b style={{ fontSize: "14px", color: "#0f172a" }}>Workshop Phones Eligible for Inspection</b>
+            <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: 2 }}>
+              Shop-owned handsets currently in <code>workshop</code> custody (excludes Owner Main and customer phones).
+            </div>
+          </div>
+          <span className="count">{workshopQueueDevices.length} in workshop queue</span>
+        </div>
+
+        <div className="table-wrap desktop-inspections-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Phone Model</th>
+                <th>Barcode / IMEI</th>
+                <th>Specs</th>
+                <th>Current Status</th>
+                <th style={{ textAlign: "right" }}>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr>
+                  <td colSpan={5} className="empty">Loading workshop devices…</td>
+                </tr>
+              ) : workshopQueueDevices.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="empty">
+                    No shop-owned phones are currently waiting in workshop custody.
+                  </td>
+                </tr>
+              ) : (
+                workshopQueueDevices.map((d) => {
+                  const st = normalizeDeviceStatus(d.status);
+                  return (
+                    <tr key={d.id}>
+                      <td>
+                        <b>{d.brand} {d.model}</b>
+                      </td>
+                      <td>
+                        {d.barcode_code && (
+                          <span className="tag" style={{ background: "#e0f2fe", color: "#0369a1", fontWeight: 700, marginRight: 6 }}>
+                            {d.barcode_code}
+                          </span>
+                        )}
+                        <code style={{ fontSize: "11.5px" }}>{d.imei1 || d.imei || "—"}</code>
+                      </td>
+                      <td style={{ fontSize: "11.5px", color: "#475569" }}>
+                        {d.storage_capacity || "128GB"} · {d.color || "Black"}
+                      </td>
+                      <td>
+                        <span
+                          className="tag"
+                          style={{
+                            background: st === "in_repair" ? "#fff2e5" : "#edf5fc",
+                            color: st === "in_repair" ? "#e68a2e" : "#0176d3",
+                            fontWeight: 700,
+                          }}
+                        >
+                          {formatDeviceStatus(d.status)}
+                        </span>
+                      </td>
+                      <td style={{ textAlign: "right" }}>
+                        <button
+                          type="button"
+                          className="primary-btn"
+                          style={{ padding: "5px 10px", fontSize: "11.5px" }}
+                          onClick={() => openInspectionModal(d.id)}
+                        >
+                          <CheckSquare size={13} /> Inspect Phone
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="mobile-inspections-cards">
+          {workshopQueueDevices.length === 0 ? (
+            <div style={{ textAlign: "center", color: "#64748b", padding: "16px", fontSize: "12.5px" }}>
+              No shop-owned phones are currently waiting in workshop custody.
+            </div>
+          ) : (
+            workshopQueueDevices.map((d) => (
+              <div key={`wq-${d.id}`} className="mobile-inspection-card">
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                  <div>
+                    <b style={{ fontSize: "14px", color: "#152b49" }}>{d.brand} {d.model}</b>
+                    <div style={{ fontSize: "11px", color: "#64748b", marginTop: 2 }}>
+                      {d.barcode_code ? `${d.barcode_code} · ` : ""}IMEI: {d.imei1 || d.imei || "—"}
+                    </div>
+                  </div>
+                  <span className="tag" style={{ fontWeight: 700 }}>
+                    {formatDeviceStatus(d.status)}
+                  </span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    style={{ padding: "6px 12px", fontSize: "11.5px" }}
+                    onClick={() => openInspectionModal(d.id)}
+                  >
+                    <CheckSquare size={13} /> Inspect Phone
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
 
       <div className="panel">
         <div className="panel-toolbar">
@@ -220,7 +376,10 @@ export default function InspectionPage() {
                         {dev ? (
                           <>
                             <b>{dev.brand} {dev.model}</b>
-                            {dev.imei1 && <div style={{ fontSize: "10px", color: "#8291a5" }}>IMEI: {dev.imei1}</div>}
+                            <div style={{ fontSize: "10px", color: "#8291a5" }}>
+                              {dev.barcode_code ? `${dev.barcode_code} · ` : ""}
+                              {dev.imei1 ? `IMEI: ${dev.imei1}` : ""}
+                            </div>
                           </>
                         ) : (
                           <code>{i.device_id.slice(0, 10)}...</code>
@@ -359,9 +518,9 @@ export default function InspectionPage() {
                   placeholder="-- Choose Handset --"
                   options={[
                     { value: "", label: "-- Choose Handset --" },
-                    ...eligibleDevices.map((d) => ({
+                    ...modalSelectableDevices.map((d) => ({
                       value: d.id,
-                      label: `${d.brand} ${d.model} (IMEI: ${d.imei1 || "N/A"}) — Status: ${formatDeviceStatus(d.status)}`,
+                      label: `${d.brand} ${d.model} (${d.barcode_code || "No Barcode"} · IMEI: ${d.imei1 || d.imei || "N/A"}) — ${formatDeviceStatus(d.status)}${isOwner ? ` [${(d.custody_location || "owner_main") === "workshop" ? "Workshop" : "Owner Main"}]` : ""}`,
                     })),
                   ]}
                   style={{ width: "100%" }}

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import {
   Lock,
@@ -18,18 +18,101 @@ import {
   Shield,
   Activity,
   UserCheck,
+  KeyRound,
 } from "lucide-react";
 import { useAuth } from "../lib/auth";
+import { supabase } from "../lib/supabase";
 
 export default function LoginPage() {
   const navigate = useNavigate();
   const { user, profile, role, signIn, signOut } = useAuth();
 
-  const [email, setEmail] = useState("phone@gmail.com");
-  const [password, setPassword] = useState("123456");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [forgotMode, setForgotMode] = useState(false);
+  const [resetSentMsg, setResetSentMsg] = useState<string | null>(null);
+  const [isRecoveryMode, setIsRecoveryMode] = useState(() => {
+    try {
+      return (
+        window.location.hash.includes("type=recovery") ||
+        window.location.search.includes("type=recovery")
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [newRecoveryPwd, setNewRecoveryPwd] = useState("");
+  const [confirmRecoveryPwd, setConfirmRecoveryPwd] = useState("");
+  const [recoveryDoneMsg, setRecoveryDoneMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!supabase) return;
+    const { data: sub } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "PASSWORD_RECOVERY") {
+        setIsRecoveryMode(true);
+      }
+    });
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  async function handleSendResetEmail(e: React.FormEvent) {
+    e.preventDefault();
+    setErrorMsg(null);
+    setResetSentMsg(null);
+    if (!email.trim()) {
+      setErrorMsg("Apna registered staff email enter karein.");
+      return;
+    }
+    if (!supabase) {
+      setErrorMsg("Supabase configured nahi hai.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+        redirectTo: `${window.location.origin}/login?type=recovery`,
+      });
+      if (error) throw error;
+      setResetSentMsg(
+        `Password reset link "${email.trim()}" par bhej diya gaya hai. Apna inbox/spam check karein.`
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Reset email bhejne me error aaya.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleSetRecoveryPassword(e: React.FormEvent) {
+    e.preventDefault();
+    setErrorMsg(null);
+    setRecoveryDoneMsg(null);
+    if (newRecoveryPwd.length < 6) {
+      setErrorMsg("Password kam se kam 6 characters ka hona chahiye.");
+      return;
+    }
+    if (newRecoveryPwd !== confirmRecoveryPwd) {
+      setErrorMsg("Dono passwords match nahi kar rahe.");
+      return;
+    }
+    if (!supabase) return;
+    setLoading(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newRecoveryPwd });
+      if (error) throw error;
+      setRecoveryDoneMsg("Naya password successfully set ho gaya! Ab aap dashboard khol sakte hain.");
+      setIsRecoveryMode(false);
+      setNewRecoveryPwd("");
+      setConfirmRecoveryPwd("");
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Password update karne me error aaya.");
+    } finally {
+      setLoading(false);
+    }
+  }
 
   // Quick Demo Account Auto-Fill & Direct Sign-In
   async function handleQuickSignIn(demoEmail: string, demoPass: string) {
@@ -76,6 +159,69 @@ export default function LoginPage() {
     } finally {
       setLoading(false);
     }
+  }
+
+  // Password Recovery View (when opened from email reset link)
+  if (isRecoveryMode) {
+    return (
+      <div className="login-root">
+        <div className="login-active-card">
+          <div className="active-badge-wrap">
+            <div className="active-avatar">
+              <KeyRound size={24} />
+            </div>
+          </div>
+          <span className="active-role-tag">PASSWORD RECOVERY</span>
+          <h2 className="active-title">Set New Password</h2>
+          <p className="active-sub">
+            Apne account <b>{user?.email || email}</b> ke liye naya password enter karein.
+          </p>
+
+          {errorMsg && (
+            <div className="login-error-alert" role="alert" style={{ marginBottom: 12, textAlign: "left" }}>
+              <AlertCircle size={18} className="alert-icon" />
+              <div className="alert-body">{errorMsg}</div>
+            </div>
+          )}
+
+          <form onSubmit={handleSetRecoveryPassword} className="login-form" style={{ textAlign: "left" }}>
+            <div className="form-field-group">
+              <label className="field-label">New Password</label>
+              <div className="field-input-wrap">
+                <Lock size={16} className="field-icon" />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  placeholder="Minimum 6 characters"
+                  value={newRecoveryPwd}
+                  onChange={(e) => setNewRecoveryPwd(e.target.value)}
+                  className="field-input"
+                />
+              </div>
+            </div>
+            <div className="form-field-group">
+              <label className="field-label">Confirm New Password</label>
+              <div className="field-input-wrap">
+                <Lock size={16} className="field-icon" />
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  placeholder="Re-enter new password"
+                  value={confirmRecoveryPwd}
+                  onChange={(e) => setConfirmRecoveryPwd(e.target.value)}
+                  className="field-input"
+                />
+              </div>
+            </div>
+            <button type="submit" disabled={loading} className="login-submit-btn">
+              {loading ? "Updating..." : "Save New Password"}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
   }
 
   // Active Session View (If user is already signed in)
@@ -143,15 +289,11 @@ export default function LoginPage() {
 
           {/* Value Proposition */}
           <div className="hero-headline-wrap">
-            <span className="hero-kicker">
-              <Sparkles size={13} /> Enterprise Workshop Platform
-            </span>
             <h1 className="hero-heading">
-              Intelligent Repair Operations & FIFO Inventory Control
+              Phone Hub Repair &amp; Stock Management
             </h1>
             <p className="hero-desc">
-              Complete 360° device intake tracking, automated diagnostic checklists,
-              technician bench allocation, and strict first-in-first-out parts valuation.
+              Load phones, run QC defect checks, assign technicians, and track every handover with Email OTP.
             </p>
           </div>
 
@@ -162,9 +304,9 @@ export default function LoginPage() {
                 <Smartphone size={18} />
               </div>
               <div>
-                <div className="feature-item-title">360° Handset Lifecycle Audit</div>
+                <div className="feature-item-title">Phone Intake &amp; Barcode Stickers</div>
                 <div className="feature-item-desc">
-                  Track IMEI intake, repair progress, cost roll-ups, and release gating in real-time.
+                  Track every handset by IMEI, status, repair history, and barcode label.
                 </div>
               </div>
             </div>
@@ -174,9 +316,9 @@ export default function LoginPage() {
                 <Layers size={18} />
               </div>
               <div>
-                <div className="feature-item-title">Strict FIFO Spare Parts Valuation</div>
+                <div className="feature-item-title">Spare Parts Stock &amp; Repair Costing</div>
                 <div className="feature-item-desc">
-                  Batch tracking, automated depletion layers, margin analytics, and low-stock alerts.
+                  Manage spare parts stock, repair job cards, and low-stock alerts.
                 </div>
               </div>
             </div>
@@ -186,9 +328,9 @@ export default function LoginPage() {
                 <Cpu size={18} />
               </div>
               <div>
-                <div className="feature-item-title">Hardware Quality Control Gate</div>
+                <div className="feature-item-title">2-Stage QC &amp; Email OTP Handover</div>
                 <div className="feature-item-desc">
-                  Standardized 8-point intake diagnostics and pre-handover QC inspections.
+                  Fast defect checkboxes after load &amp; repair, plus OTP-verified handovers.
                 </div>
               </div>
             </div>
@@ -198,11 +340,11 @@ export default function LoginPage() {
           <div className="hero-footer">
             <div className="hero-stat-pill">
               <Activity size={13} className="text-cyan" />
-              <span>99.9% Uptime Audit Traceability</span>
+              <span>Role-Based Workshop Access</span>
             </div>
             <div className="hero-stat-pill">
               <ShieldCheck size={13} className="text-green" />
-              <span>Row-Level Security Enabled</span>
+              <span>Email OTP Verified Handovers</span>
             </div>
           </div>
         </div>
@@ -222,31 +364,47 @@ export default function LoginPage() {
 
           {/* Form Header */}
           <div className="login-header-text">
-            <h2 className="login-title">Sign in to your account</h2>
+            <h2 className="login-title">
+              {forgotMode ? "Reset your password" : "Sign in to your account"}
+            </h2>
             <p className="login-subtitle">
-              Enter your registered workshop credentials to unlock workbench operations.
+              {forgotMode
+                ? "Enter your registered staff email to receive a password reset link."
+                : "Enter your registered staff email and password."}
             </p>
           </div>
 
-          {/* Quick Demo Credentials Pill Bar */}
-          <div className="quick-demo-box">
-            <div className="quick-demo-head">
-              <UserCheck size={13} />
-              <span>One-Click Role Demo Sign In</span>
+          {recoveryDoneMsg && (
+            <div
+              style={{
+                padding: "10px 14px",
+                marginBottom: 14,
+                borderRadius: 10,
+                background: "#f0fdf4",
+                border: "1px solid #bbf7d0",
+                color: "#166534",
+                fontSize: 13,
+              }}
+            >
+              {recoveryDoneMsg}
             </div>
-            <div className="quick-demo-buttons">
-              <button
-                type="button"
-                className="demo-chip owner"
-                onClick={() => handleQuickSignIn("phone@gmail.com", "123456")}
-                title="Instant 1-Click Sign In as Workshop Owner"
-                disabled={loading}
-              >
-                <Sparkles size={13} />
-                <b>1-Click Demo Login:</b> phone@gmail.com (Owner)
-              </button>
+          )}
+
+          {resetSentMsg && (
+            <div
+              style={{
+                padding: "10px 14px",
+                marginBottom: 14,
+                borderRadius: 10,
+                background: "#f0fdf4",
+                border: "1px solid #bbf7d0",
+                color: "#166534",
+                fontSize: 13,
+              }}
+            >
+              {resetSentMsg}
             </div>
-          </div>
+          )}
 
           {/* Error Alert Box */}
           {errorMsg && (
@@ -259,7 +417,54 @@ export default function LoginPage() {
             </div>
           )}
 
-          {/* Authentication Form */}
+          {forgotMode ? (
+            <form onSubmit={handleSendResetEmail} className="login-form">
+              <div className="form-field-group">
+                <label htmlFor="reset-email" className="field-label">
+                  Registered Staff Email <span className="req">*</span>
+                </label>
+                <div className="field-input-wrap">
+                  <Mail size={16} className="field-icon" />
+                  <input
+                    id="reset-email"
+                    type="email"
+                    required
+                    autoComplete="email"
+                    placeholder="e.g. staff@phonehubrepair.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className="field-input"
+                  />
+                </div>
+              </div>
+
+              <button type="submit" disabled={loading || !email.trim()} className="login-submit-btn">
+                {loading ? "Sending Reset Link..." : "Send Password Reset Link"}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setForgotMode(false);
+                  setErrorMsg(null);
+                  setResetSentMsg(null);
+                }}
+                style={{
+                  background: "transparent",
+                  border: 0,
+                  color: "#0176d3",
+                  fontSize: 13,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  marginTop: 6,
+                  textAlign: "center",
+                }}
+              >
+                ← Back to Sign In
+              </button>
+            </form>
+          ) : (
+          /* Authentication Form */
           <form onSubmit={handleSubmit} className="login-form">
             <div className="form-field-group">
               <label htmlFor="staff-email" className="field-label">
@@ -281,10 +486,29 @@ export default function LoginPage() {
             </div>
 
             <div className="form-field-group">
-              <div className="password-label-row">
+              <div className="password-label-row" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <label htmlFor="staff-password" className="field-label">
                   Account Password <span className="req">*</span>
                 </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotMode(true);
+                    setErrorMsg(null);
+                    setResetSentMsg(null);
+                  }}
+                  style={{
+                    background: "transparent",
+                    border: 0,
+                    color: "#0176d3",
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    padding: 0,
+                  }}
+                >
+                  Forgot password?
+                </button>
               </div>
               <div className="field-input-wrap">
                 <Lock size={16} className="field-icon" />
@@ -324,23 +548,13 @@ export default function LoginPage() {
               ) : (
                 <>
                   <LogIn size={18} />
-                  <span>Sign In to Workbench</span>
+                  <span>Sign In</span>
                   <ArrowRight size={17} className="btn-arrow" />
                 </>
               )}
             </button>
           </form>
-
-          {/* Security Assurance Badge */}
-          <div className="login-security-footer">
-            <div className="security-badge-item">
-              <ShieldCheck size={16} className="text-green" />
-              <span>Enterprise 256-Bit SSL Encrypted Session</span>
-            </div>
-            <div className="security-subtext">
-              Direct connection to workshop Supabase cluster. Permissions are verified automatically by your assigned database role.
-            </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

@@ -10,6 +10,10 @@ export const VALID_ROLES = [
   "inventory",
   "qc_inspector",
   "procurement",
+  "manager",
+  "owner_qc",
+  "intake",
+  "manager_team",
 ] as const;
 
 /**
@@ -46,7 +50,6 @@ export function useAuth(): AuthState & {
   signIn: (email: string, pass: string) => Promise<void>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
-  switchRole: (newRole: string) => void;
 } {
   const [session, setSession] = useState<Session | null>(null);
   const [user, setUser] = useState<User | null>(null);
@@ -63,6 +66,10 @@ export function useAuth(): AuthState & {
       return;
     }
     setError(null);
+    // Always discard any legacy browser role-preview override so role reflects the signed-in user's real DB role
+    try {
+      localStorage.removeItem("phonehub_active_role");
+    } catch {}
     try {
       // Query profiles table for current user directly from database
       const { data, error: profileErr } = await supabase
@@ -84,14 +91,8 @@ export function useAuth(): AuthState & {
             specialization: "General mobile technician",
             created_at: new Date().toISOString(),
           };
-          const savedOverride = localStorage.getItem("phonehub_active_role");
-          const activeRole =
-            savedOverride && (VALID_ROLES as readonly string[]).includes(savedOverride)
-              ? savedOverride
-              : "owner";
-
           setProfile(ownerProfile);
-          setRole(activeRole);
+          setRole("owner");
           setError(null);
           try {
             localStorage.setItem("phonehub_cached_profile", JSON.stringify(ownerProfile));
@@ -164,15 +165,8 @@ export function useAuth(): AuthState & {
         return;
       }
 
-      // Role preview override (development / testing UI preview ONLY)
-      const savedOverride = localStorage.getItem("phonehub_active_role");
-      const activeRole =
-        savedOverride && (VALID_ROLES as readonly string[]).includes(savedOverride)
-          ? savedOverride
-          : rawRole;
-
       setProfile(data as Profile);
-      setRole(activeRole);
+      setRole(rawRole);
       try {
         localStorage.setItem("phonehub_cached_profile", JSON.stringify(data));
       } catch {}
@@ -194,22 +188,6 @@ export function useAuth(): AuthState & {
       setProfile(null);
       setRole(null);
       setError(err?.message || "Failed to verify authorization profile");
-    }
-  }
-
-  function switchRole(newRole: string) {
-    // Role switcher is purely a development/testing UI preview.
-    // It changes client UI layout preview and CANNOT grant backend database permissions.
-    if (!user) {
-      console.warn("Cannot switch preview role: User not authenticated.");
-      return;
-    }
-    if ((VALID_ROLES as readonly string[]).includes(newRole)) {
-      localStorage.setItem("phonehub_active_role", newRole);
-      setRole(newRole);
-      if (profile) {
-        setProfile({ ...profile, role: newRole });
-      }
     }
   }
 
@@ -255,6 +233,10 @@ export function useAuth(): AuthState & {
     if (!supabase) throw new Error("Supabase is not configured.");
     setIsLoading(true);
     setError(null);
+    try {
+      localStorage.removeItem("phonehub_active_role");
+      localStorage.removeItem("phonehub_cached_profile");
+    } catch {}
     const { data, error: signInErr } = await supabase.auth.signInWithPassword({
       email,
       password: pass,
@@ -274,6 +256,10 @@ export function useAuth(): AuthState & {
   async function signOut() {
     if (!supabase) return;
     setIsLoading(true);
+    try {
+      localStorage.removeItem("phonehub_active_role");
+      localStorage.removeItem("phonehub_cached_profile");
+    } catch {}
     await supabase.auth.signOut();
     setSession(null);
     setUser(null);
@@ -303,6 +289,5 @@ export function useAuth(): AuthState & {
     signIn,
     signOut,
     refreshProfile,
-    switchRole,
   };
 }

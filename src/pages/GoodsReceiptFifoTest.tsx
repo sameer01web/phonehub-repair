@@ -130,7 +130,7 @@ export default function GoodsReceiptFifoTest() {
       <div className="page-head">
         <div>
           <div className="eyebrow">INVENTORY / GOODS RECEIPT NOTE (GRN)</div>
-          <h1>Goods Receipts & FIFO Stock Inwarding</h1>
+          <h1>Stock Received</h1>
           <p>
             Receive supplier deliveries, inspect accepted quantities, and allocate stock into FIFO inventory batches for accurate repair costing.
           </p>
@@ -140,7 +140,7 @@ export default function GoodsReceiptFifoTest() {
           {user && isAuthorizedForFifo ? (
             <span className="tag" style={{ background: "#e8f8f0", color: "#15945b", fontWeight: 700, padding: "8px 12px", fontSize: "11px" }}>
               <ShieldCheck size={14} style={{ display: "inline", marginRight: "6px" }} />
-              FIFO Inwarding Authorized ({role?.replace("_", " ")})
+              Stock Entry Authorized ({role?.replace("_", " ")})
             </span>
           ) : user ? (
             <span className="tag" style={{ background: "#fee2e2", color: "#991b1b", fontWeight: 700, padding: "8px 12px", fontSize: "11px" }}>
@@ -268,7 +268,7 @@ export default function GoodsReceiptFifoTest() {
       )}
 
       {/* 4 KPI METRIC CARDS (Clickable Interactive Cards) */}
-      <div className="responsive-grid-4" style={{ marginBottom: "22px" }}>
+      <div className="responsive-grid-4 goods-receipts-grid" style={{ marginBottom: "22px" }}>
         <div
           className={`stat-card clickable ${activeTab === "all" ? "active" : ""}`}
           onClick={() => setActiveTab("all")}
@@ -306,7 +306,7 @@ export default function GoodsReceiptFifoTest() {
           <div className="stat-icon Green">
             <Layers size={18} />
           </div>
-          <div className="stat-label">Allocated to FIFO</div>
+          <div className="stat-label">Added to Stock</div>
           <div className="stat-value">{processedReceipts.length}</div>
           <div className="stat-foot">Active in inventory ledger</div>
         </div>
@@ -361,7 +361,7 @@ export default function GoodsReceiptFifoTest() {
               {activeTab === "pending"
                 ? "Pending Goods Inwarding (Action Required)"
                 : activeTab === "processed"
-                ? "Inwarded FIFO Batches (Processed History)"
+                ? "Stock Added History"
                 : "All Workshop Goods Receipts"}
             </h2>
             <p>
@@ -397,7 +397,7 @@ export default function GoodsReceiptFifoTest() {
                 <tr>
                   <td colSpan={6} className="empty">
                     {activeTab === "pending"
-                      ? "All supplier deliveries have been allocated to FIFO stock! New receipts created in Procurement will appear here."
+                      ? "All supplier deliveries have been allocated to FIFO stock! New goods receipts will appear here."
                       : "No goods receipts found in this category."}
                   </td>
                 </tr>
@@ -562,7 +562,7 @@ export default function GoodsReceiptFifoTest() {
           ) : currentList.length === 0 ? (
             <div style={{ textAlign: "center", padding: "30px", color: "#64748b", background: "#f8fafc", borderRadius: "8px" }}>
               {activeTab === "pending"
-                ? "All supplier deliveries have been allocated to FIFO stock! New receipts created in Procurement will appear here."
+                ? "All supplier deliveries have been allocated to FIFO stock! New goods receipts will appear here."
                 : "No goods receipts found in this category."}
             </div>
           ) : (
@@ -722,7 +722,7 @@ export default function GoodsReceiptFifoTest() {
                     <tr>
                       <th>Spare Part / SKU</th>
                       <th style={{ textAlign: "center" }}>Received</th>
-                      <th style={{ textAlign: "center" }}>Accepted (FIFO)</th>
+                      <th style={{ textAlign: "center" }}>Accepted Qty</th>
                       <th style={{ textAlign: "center" }}>Rejected</th>
                       <th style={{ textAlign: "right" }}>Unit Cost</th>
                       <th style={{ textAlign: "right" }}>Line Total</th>
