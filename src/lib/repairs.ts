@@ -1330,6 +1330,42 @@ export function loadTechReworkLogs(): TechReworkLog[] {
   }
 }
 
+export async function fetchTechReworkLogsFromDb(): Promise<TechReworkLog[]> {
+  const local = loadTechReworkLogs();
+  if (!supabase) return local;
+  try {
+    const { data, error } = await supabase
+      .from("technician_remarks")
+      .select("*")
+      .eq("log_type", "rework")
+      .order("created_at", { ascending: false })
+      .limit(500);
+    if (error || !Array.isArray(data)) return local;
+    const mapped: TechReworkLog[] = data.map((r: any) => ({
+      id: r.id,
+      job_card_id: r.job_card_id || "",
+      job_number: r.job_number || undefined,
+      technician_id: r.technician_id,
+      technician_name: r.technician_name || undefined,
+      action: r.action_type === "transfer" ? "transfer" : "rework",
+      remark: r.remark || "",
+      transferred_to_id: r.transferred_to_id || undefined,
+      transferred_to_name: r.transferred_to_name || undefined,
+      created_at: r.created_at,
+    }));
+    const seen = new Set(mapped.map((m) => m.id));
+    const merged = [...mapped, ...local.filter((l) => !seen.has(l.id))].slice(0, 500);
+    try {
+      localStorage.setItem(TECH_REWORK_LOGS_KEY, JSON.stringify(merged));
+    } catch {
+      // ignore
+    }
+    return merged;
+  } catch {
+    return local;
+  }
+}
+
 export async function recordTechReworkReturn(params: {
   jobId: string;
   jobNumber?: string;
@@ -1362,6 +1398,35 @@ export async function recordTechReworkReturn(params: {
     );
   } catch {
     // ignore
+  }
+
+  if (supabase) {
+    try {
+      await supabase.from("technician_remarks").insert({
+        id: entry.id,
+        technician_id: entry.technician_id,
+        technician_name: entry.technician_name || null,
+        category: "performance",
+        log_type: "rework",
+        action_type: entry.action,
+        job_card_id: entry.job_card_id,
+        job_number: entry.job_number || null,
+        remark: entry.remark,
+        transferred_to_id: entry.transferred_to_id || null,
+        transferred_to_name: entry.transferred_to_name || null,
+        created_at: entry.created_at,
+      });
+    } catch {
+      // non-blocking if migration not yet run
+    }
+    try {
+      await supabase
+        .from("job_cards")
+        .update({ received_from_tech: false })
+        .eq("id", params.jobId);
+    } catch {
+      // non-blocking if column not yet added
+    }
   }
 
   if (supabase) {

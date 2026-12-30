@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
+import { supabase } from "../lib/supabase";
 import {
   ClipboardList,
   Plus,
@@ -132,6 +133,8 @@ export default function JobCardsPage() {
   const [receivedFromTechMap, setReceivedFromTechMap] = useState<Record<string, boolean>>({});
 
   const isJobTechReceived = (jobId: string) => {
+    const dbRow = jobs.find((j) => j.id === jobId) as any;
+    if (dbRow?.received_from_tech) return true;
     if (receivedFromTechMap[jobId]) return true;
     try {
       return localStorage.getItem(`phonehub_tech_received_${jobId}`) === "1";
@@ -140,7 +143,7 @@ export default function JobCardsPage() {
     }
   };
 
-  const markJobTechReceived = (jobId: string) => {
+  const markJobTechReceived = async (jobId: string) => {
     try {
       localStorage.setItem(`phonehub_tech_received_${jobId}`, "1");
     } catch {
@@ -148,6 +151,16 @@ export default function JobCardsPage() {
     }
     setReceivedFromTechMap((prev) => ({ ...prev, [jobId]: true }));
     window.dispatchEvent(new CustomEvent("ph_tech_received_changed", { detail: { jobId } }));
+    if (supabase) {
+      try {
+        await supabase
+          .from("job_cards")
+          .update({ received_from_tech: true })
+          .eq("id", jobId);
+      } catch {
+        // non-blocking if column not yet migrated
+      }
+    }
   };
 
   useEffect(() => {

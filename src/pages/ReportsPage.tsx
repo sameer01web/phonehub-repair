@@ -27,12 +27,14 @@ import {
   DollarSign,
 } from "lucide-react";
 import { getSpareParts, getInventoryBatches, getStockLedger } from "../lib/inventory";
+import { supabase } from "../lib/supabase";
 import CustomSelect from "../components/CustomSelect";
 import {
   getDevices,
   getJobCards,
   getQcChecks,
   getStaffProfiles,
+  fetchTechReworkLogsFromDb,
   loadTechReworkLogs,
   normalizeDeviceStatus,
   formatDeviceStatus,
@@ -214,6 +216,53 @@ export default function ReportsPage() {
       setQcList(q);
       setLedger(l);
       setStaffList(s);
+      if (supabase) {
+        try {
+          const [remRes, setRes] = await Promise.all([
+            supabase
+              .from("technician_remarks")
+              .select("*")
+              .eq("log_type", "remark")
+              .order("created_at", { ascending: false })
+              .limit(500),
+            supabase
+              .from("app_settings")
+              .select("value")
+              .eq("key", "incentive_rates")
+              .maybeSingle(),
+            fetchTechReworkLogsFromDb(),
+          ]);
+          if (!remRes.error && Array.isArray(remRes.data)) {
+            const dbRemarks = remRes.data.map((r: any) => ({
+              id: r.id,
+              technician_id: r.technician_id,
+              technician_name: r.technician_name || "Technician",
+              category: (r.category || "performance") as "performance" | "discipline" | "appreciation",
+              job_number: r.job_number || undefined,
+              remark: r.remark,
+              created_at: r.created_at,
+            }));
+            setTechRemarks(dbRemarks);
+            try {
+              localStorage.setItem("phonehub_tech_remarks_v1", JSON.stringify(dbRemarks));
+            } catch {}
+          }
+          if (!setRes.error && setRes.data?.value && typeof setRes.data.value === "object") {
+            const dbRates = setRes.data.value as Record<string, number>;
+            setIncentiveRates(dbRates);
+            const draft: Record<string, string> = {};
+            Object.entries(dbRates).forEach(([k, v]) => {
+              draft[k] = v ? String(v) : "";
+            });
+            setDraftRates(draft);
+            try {
+              localStorage.setItem("phonehub_incentive_rates_v1", JSON.stringify(dbRates));
+            } catch {}
+          }
+        } catch {
+          // non-blocking if migration not yet run
+        }
+      }
     } catch (err) {
       console.warn("Could not load reports data:", err);
     } finally {
@@ -1089,6 +1138,12 @@ export default function ReportsPage() {
                                   } catch {
                                     // ignore
                                   }
+                                  if (supabase) {
+                                    supabase
+                                      .from("app_settings")
+                                      .upsert({ key: "incentive_rates", value: nextSaved, updated_at: new Date().toISOString() })
+                                      .then(() => {});
+                                  }
                                 }}
                                 style={{
                                   background: "transparent",
@@ -1173,6 +1228,12 @@ export default function ReportsPage() {
                           } catch {
                             // ignore
                           }
+                          if (supabase) {
+                            supabase
+                              .from("app_settings")
+                              .upsert({ key: "incentive_rates", value: clearedNums, updated_at: new Date().toISOString() })
+                              .then(() => {});
+                          }
                         }}
                       >
                         Reset Rates (0)
@@ -1191,6 +1252,12 @@ export default function ReportsPage() {
                             localStorage.setItem("phonehub_incentive_rates_v1", JSON.stringify(next));
                           } catch {
                             // ignore
+                          }
+                          if (supabase) {
+                            supabase
+                              .from("app_settings")
+                              .upsert({ key: "incentive_rates", value: next, updated_at: new Date().toISOString() })
+                              .then(() => {});
                           }
                           setEditingRates(false);
                         }}
@@ -1765,6 +1832,21 @@ export default function ReportsPage() {
                           try {
                             localStorage.setItem("phonehub_tech_remarks_v1", JSON.stringify(next.slice(0, 500)));
                           } catch {}
+                          if (supabase) {
+                            supabase
+                              .from("technician_remarks")
+                              .insert({
+                                id: newEntry.id,
+                                technician_id: newEntry.technician_id,
+                                technician_name: newEntry.technician_name,
+                                category: newEntry.category,
+                                log_type: "remark",
+                                job_number: newEntry.job_number || null,
+                                remark: newEntry.remark,
+                                created_at: newEntry.created_at,
+                              })
+                              .then(() => {});
+                          }
                           setRemarkText("");
                           setRemarkJobNum("");
                           setRemarkModalOpen(false);
@@ -1858,6 +1940,13 @@ export default function ReportsPage() {
                                 try {
                                   localStorage.setItem("phonehub_tech_remarks_v1", JSON.stringify(next));
                                 } catch {}
+                                if (supabase) {
+                                  supabase
+                                    .from("technician_remarks")
+                                    .delete()
+                                    .eq("id", item.id)
+                                    .then(() => {});
+                                }
                               }}
                               style={{
                                 width: "26px",

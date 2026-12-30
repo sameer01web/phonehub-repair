@@ -187,9 +187,10 @@ export default function RepairJobWorkbench({
     }
     const syncFromStorage = () => {
       try {
-        setReceivedFromTech(localStorage.getItem(`phonehub_tech_received_${job.id}`) === "1");
+        const dbFlag = Boolean((job as any)?.received_from_tech);
+        setReceivedFromTech(dbFlag || localStorage.getItem(`phonehub_tech_received_${job.id}`) === "1");
       } catch {
-        setReceivedFromTech(false);
+        setReceivedFromTech(Boolean((job as any)?.received_from_tech));
       }
     };
     syncFromStorage();
@@ -201,7 +202,7 @@ export default function RepairJobWorkbench({
     };
     window.addEventListener("ph_tech_received_changed", handler);
     return () => window.removeEventListener("ph_tech_received_changed", handler);
-  }, [job?.id]);
+  }, [job?.id, (job as any)?.received_from_tech]);
 
   const handleMarkReceivedFromTech = async () => {
     if (!job) return;
@@ -212,6 +213,16 @@ export default function RepairJobWorkbench({
       // ignore
     }
     window.dispatchEvent(new CustomEvent("ph_tech_received_changed", { detail: { jobId: job.id } }));
+    if (supabase) {
+      try {
+        await supabase
+          .from("job_cards")
+          .update({ received_from_tech: true })
+          .eq("id", job.id);
+      } catch {
+        // non-blocking if column not yet migrated
+      }
+    }
     if (supabase && job.device_id) {
       try {
         await supabase.from("device_timeline").insert({
