@@ -244,12 +244,21 @@ export function CustomerPhonesPage() {
           .eq('id', custOtpModal.row.id);
         if (updErr) throw updErr;
         setEditingCustomer(null);
+        setCustOtpModal(null);
+        await refresh();
+        setNotice('Customer record successfully updated!');
+        window.alert('Customer record successfully updated!');
+        return;
       } else if (custOtpModal.action === 'DELETE') {
         const { error: delErr } = await supabase
           .from(mod.table)
           .delete()
           .eq('id', custOtpModal.row.id);
         if (delErr) throw delErr;
+        setCustOtpModal(null);
+        await refresh();
+        setNotice('Customer record deleted successfully!');
+        return;
       } else if (custOtpModal.action === 'TO_WORKSHOP') {
         setCustOtpModal(null);
         open('open_job_card', custOtpModal.row);
@@ -260,6 +269,10 @@ export function CustomerPhonesPage() {
           .update({ status: 'delivered' })
           .eq('id', custOtpModal.row.id);
         if (retErr) throw retErr;
+        setCustOtpModal(null);
+        await refresh();
+        setNotice('Phone returned to owner successfully!');
+        return;
       }
       setCustOtpModal(null);
       await refresh();

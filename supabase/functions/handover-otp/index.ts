@@ -228,7 +228,9 @@ Deno.serve(async (req) => {
       if (!deviceId) return json({ error: 'Device ID is required' }, 400);
 
       const requestedTargetEmail = String(body.target_email || '').trim();
-      let targetLabel = actionType === 'CUSTOMER_TO_WORKSHOP' ? 'Manager' : 'Owner';
+      let targetLabel =
+        String(body.target_label || '').trim() ||
+        (actionType === 'CUSTOMER_TO_WORKSHOP' ? 'Manager' : 'Owner');
       let targetEmail = requestedTargetEmail;
 
       if (!targetEmail) {

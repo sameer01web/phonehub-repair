@@ -58,6 +58,7 @@ export function HandoversPage() {
   const [custQueueOtpModal, setCustQueueOtpModal] = useState<{
     job: AnyRow;
     actionType: 'CUSTOMER_TO_WORKSHOP' | 'CUSTOMER_TO_OWNER';
+    targetLabel: 'Owner' | 'Manager';
     otpToken: string;
     otpInput: string;
     sending: boolean;
@@ -68,9 +69,14 @@ export function HandoversPage() {
 
   async function sendCustomerQueueOtp(job: AnyRow, actionType: 'CUSTOMER_TO_WORKSHOP' | 'CUSTOMER_TO_OWNER') {
     if (!supabase) return;
+    const isManagerActor = ['workshop_manager', 'manager', 'manager_team'].includes(
+      String(authRole || '').toLowerCase()
+    );
+    const resolvedTargetLabel: 'Owner' | 'Manager' = isManagerActor ? 'Owner' : 'Manager';
     setCustQueueOtpModal({
       job,
       actionType,
+      targetLabel: resolvedTargetLabel,
       otpToken: '',
       otpInput: '',
       sending: true,
@@ -80,7 +86,7 @@ export function HandoversPage() {
     });
     try {
       const targetRoleList =
-        actionType === 'CUSTOMER_TO_WORKSHOP'
+        resolvedTargetLabel === 'Manager'
           ? ['workshop_manager', 'manager']
           : ['owner', 'owner_admin'];
       const targetEmailLookup = String(
@@ -97,6 +103,7 @@ export function HandoversPage() {
           device_id: job.id,
           action_type: actionType,
           target_email: targetEmailLookup || undefined,
+          target_label: resolvedTargetLabel,
           brand_model: `${job.brand || ''} ${job.model_name || job.model || ''}`.trim(),
           imei: job.imei1 || '—',
           phb_code: job.customer_code || job.job_number || job.id.slice(0, 8),
@@ -104,7 +111,7 @@ export function HandoversPage() {
         },
       });
       if (fnErr || res?.error) throw new Error(res?.error || fnErr?.message || 'Failed to send OTP');
-      const targetLabel = actionType === 'CUSTOMER_TO_WORKSHOP' ? 'Manager Email' : 'Owner Email';
+      const targetLabel = `${resolvedTargetLabel} Email`;
       setCustQueueOtpModal((p) =>
         p ? { ...p, sending: false, otpToken: res?.otpToken || '', statusMsg: res?.message || `OTP sent to ${targetLabel}.` } : null
       );
@@ -2766,9 +2773,7 @@ export function HandoversPage() {
             <div className="modal-head">
               <div>
                 <h2>
-                  {custQueueOtpModal.actionType === 'CUSTOMER_TO_WORKSHOP'
-                    ? 'Manager Email OTP Verification'
-                    : 'Owner Email OTP Verification'}
+                  {custQueueOtpModal.targetLabel} Email OTP Verification
                 </h2>
                 <p>
                   {custQueueOtpModal.actionType === 'CUSTOMER_TO_WORKSHOP'
@@ -2781,8 +2786,7 @@ export function HandoversPage() {
             </div>
             {custQueueOtpModal.sending ? (
               <p style={{ fontSize: '13px', color: '#475569' }}>
-                Sending 6-digit OTP to{' '}
-                {custQueueOtpModal.actionType === 'CUSTOMER_TO_WORKSHOP' ? 'Manager' : 'Owner'} Email…
+                Sending 6-digit OTP to {custQueueOtpModal.targetLabel} Email…
               </p>
             ) : (
               <>
@@ -2798,8 +2802,7 @@ export function HandoversPage() {
                 )}
                 <label className="field" style={{ marginTop: '10px' }}>
                   <span>
-                    Enter 6-Digit{' '}
-                    {custQueueOtpModal.actionType === 'CUSTOMER_TO_WORKSHOP' ? 'Manager' : 'Owner'} OTP *
+                    Enter 6-Digit {custQueueOtpModal.targetLabel} OTP *
                   </span>
                   <input
                     type="text"
