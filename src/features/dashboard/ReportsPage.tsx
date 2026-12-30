@@ -27,6 +27,7 @@ import {
   DollarSign,
 } from "lucide-react";
 import { getSpareParts, getInventoryBatches, getStockLedger } from "@/features/inventory/inventory";
+import { useAuth, canViewPhoneFinancials } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
 import CustomSelect from "@/components/CustomSelect";
 import {
@@ -110,6 +111,8 @@ function getJobTargetDisplay(job: Job) {
 }
 
 export default function ReportsPage() {
+  const { role: authRole, profile } = useAuth();
+  const showFinancials = canViewPhoneFinancials(authRole || profile?.role);
   const [activeTab, setActiveTab] = useState<"technicians" | "operations" | "inventory" | "qc">("technicians");
   const [remarkModalOpen, setRemarkModalOpen] = useState(false);
   const [remarkTechId, setRemarkTechId] = useState("");
@@ -2870,12 +2873,13 @@ export default function ReportsPage() {
           })()}
         </section>
 
-        {/* Phone-Wise Repair Cost Breakdown */}
+        {/* Phone-Wise Repair Cost Breakdown (Owner / Workshop Manager / Inventory only) */}
+        {showFinancials && (
         <section className="panel" style={{ marginTop: "20px", minWidth: 0 }}>
           <div className="section-head">
             <div>
-              <h2>Phone-Wise Repair Cost Breakdown</h2>
-              <p>Granular cost audit: parts cost, labor cost, and total repair expenses per smartphone</p>
+              <h2>Phone-Wise Repair &amp; Actual Landing Cost Breakdown</h2>
+              <p>Granular cost audit: Phone Purchase Cost + Parts Cost + Tech Incentive + Labor = Actual Total Cost</p>
             </div>
             <DollarSign size={19} className="muted" />
           </div>
@@ -2888,25 +2892,42 @@ export default function ReportsPage() {
                   <th>Handset (Brand & Model)</th>
                   <th>IMEI</th>
                   <th>Reported Problem</th>
+                  <th>Phone Cost (₹)</th>
                   <th>Parts Cost (₹)</th>
+                  <th>Tech Incentive (₹)</th>
                   <th>Labor Cost (₹)</th>
-                  <th>Total Repair Cost (₹)</th>
                   <th>Status</th>
+                  <th>Actual Total Cost (₹)</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredJobsByDate.length === 0 ? (
                   <tr>
-                    <td colSpan={8} style={{ textAlign: "center", color: "#64748b", padding: "24px" }}>
+                    <td colSpan={10} style={{ textAlign: "center", color: "#64748b", padding: "24px" }}>
                       No repair jobs recorded for this period.
                     </td>
                   </tr>
                 ) : (
                   filteredJobsByDate.map((job) => {
                     const devMeta = getJobTargetDisplay(job);
+                    const phoneCost = Number(job.device?.purchase_cost || 0);
                     const partsCost = Number(job.parts_cost || 0);
-                    const totalCost = Number(job.total_repair_cost || (job as any).final_cost || partsCost);
-                    const laborCost = Number((job as any).labor_cost || job.actual_labor_cost || Math.max(0, totalCost - partsCost));
+                    const totalRepairCost = Number(job.total_repair_cost || (job as any).final_cost || partsCost);
+                    const laborCost = Number((job as any).labor_cost || job.actual_labor_cost || Math.max(0, totalRepairCost - partsCost));
+
+                    const isCompleted = ["completed", "delivered", "final_handover_done"].includes(
+                      String(job.status || "").toLowerCase()
+                    );
+                    const jobIncentive = isCompleted
+                      ? getPartsForJob(job.id).reduce((sum, entry) => {
+                          const p = parts.find((x) => x.id === entry.spare_part_id);
+                          const cat = String(p?.category || "Other");
+                          const k = Object.keys(incentiveRates).find((rk) => rk.toLowerCase() === cat.toLowerCase());
+                          const rate = k ? Number(incentiveRates[k] || 0) : 0;
+                          return sum + Math.abs(Number(entry.quantity || 1)) * rate;
+                        }, 0)
+                      : 0;
+                    const actualTotalCost = phoneCost + partsCost + jobIncentive + laborCost;
 
                     return (
                       <tr key={job.id}>
@@ -2946,13 +2967,16 @@ export default function ReportsPage() {
                           </span>
                         </td>
                         <td>
+                          <b style={{ color: "#334155" }}>₹{phoneCost.toFixed(2)}</b>
+                        </td>
+                        <td>
                           <b style={{ color: "#e68a2e" }}>₹{partsCost.toFixed(2)}</b>
                         </td>
                         <td>
-                          <b style={{ color: "#0176d3" }}>₹{laborCost.toFixed(2)}</b>
+                          <b style={{ color: "#0284c7" }}>₹{jobIncentive.toFixed(2)}</b>
                         </td>
                         <td>
-                          <b style={{ color: "#15945b", fontSize: "12px" }}>₹{totalCost.toFixed(2)}</b>
+                          <b style={{ color: "#0176d3" }}>₹{laborCost.toFixed(2)}</b>
                         </td>
                         <td>
                           <span
@@ -2966,6 +2990,9 @@ export default function ReportsPage() {
                           >
                             {job.status.replace("_", " ")}
                           </span>
+                        </td>
+                        <td>
+                          <b style={{ color: "#15945b", fontSize: "12.5px" }}>₹{actualTotalCost.toFixed(2)}</b>
                         </td>
                       </tr>
                     );
@@ -2981,9 +3008,23 @@ export default function ReportsPage() {
             ) : (
               filteredJobsByDate.map((job) => {
                 const devMeta = getJobTargetDisplay(job);
+                const phoneCost = Number(job.device?.purchase_cost || 0);
                 const partsCost = Number(job.parts_cost || 0);
-                const totalCost = Number(job.total_repair_cost || (job as any).final_cost || partsCost);
-                const laborCost = Number((job as any).labor_cost || job.actual_labor_cost || Math.max(0, totalCost - partsCost));
+                const totalRepairCost = Number(job.total_repair_cost || (job as any).final_cost || partsCost);
+                const laborCost = Number((job as any).labor_cost || job.actual_labor_cost || Math.max(0, totalRepairCost - partsCost));
+                const isCompleted = ["completed", "delivered", "final_handover_done"].includes(
+                  String(job.status || "").toLowerCase()
+                );
+                const jobIncentive = isCompleted
+                  ? getPartsForJob(job.id).reduce((sum, entry) => {
+                      const p = parts.find((x) => x.id === entry.spare_part_id);
+                      const cat = String(p?.category || "Other");
+                      const k = Object.keys(incentiveRates).find((rk) => rk.toLowerCase() === cat.toLowerCase());
+                      const rate = k ? Number(incentiveRates[k] || 0) : 0;
+                      return sum + Math.abs(Number(entry.quantity || 1)) * rate;
+                    }, 0)
+                  : 0;
+                const actualTotalCost = phoneCost + partsCost + jobIncentive + laborCost;
                 return (
                   <div
                     key={job.id}
@@ -3019,18 +3060,22 @@ export default function ReportsPage() {
                         {job.complaint || job.diagnosis || "Diagnosis & Repair"}
                       </div>
                     </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "6px", fontSize: "11px", textAlign: "center" }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "5px", fontSize: "11px", textAlign: "center" }}>
+                      <div style={{ background: "#fff", padding: "5px", borderRadius: "6px" }}>
+                        <div style={{ color: "#64748b", fontSize: "9.5px" }}>Phone</div>
+                        <b style={{ color: "#334155" }}>₹{phoneCost.toFixed(0)}</b>
+                      </div>
                       <div style={{ background: "#fff", padding: "5px", borderRadius: "6px" }}>
                         <div style={{ color: "#64748b", fontSize: "9.5px" }}>Parts</div>
                         <b style={{ color: "#e68a2e" }}>₹{partsCost.toFixed(0)}</b>
                       </div>
                       <div style={{ background: "#fff", padding: "5px", borderRadius: "6px" }}>
-                        <div style={{ color: "#64748b", fontSize: "9.5px" }}>Labor</div>
-                        <b style={{ color: "#0176d3" }}>₹{laborCost.toFixed(0)}</b>
+                        <div style={{ color: "#64748b", fontSize: "9.5px" }}>Incentive</div>
+                        <b style={{ color: "#0284c7" }}>₹{jobIncentive.toFixed(0)}</b>
                       </div>
                       <div style={{ background: "#fff", padding: "5px", borderRadius: "6px" }}>
-                        <div style={{ color: "#64748b", fontSize: "9.5px" }}>Total</div>
-                        <b style={{ color: "#15945b" }}>₹{totalCost.toFixed(0)}</b>
+                        <div style={{ color: "#64748b", fontSize: "9.5px" }}>Actual Total</div>
+                        <b style={{ color: "#15945b" }}>₹{actualTotalCost.toFixed(0)}</b>
                       </div>
                     </div>
                   </div>
@@ -3039,6 +3084,7 @@ export default function ReportsPage() {
             )}
           </div>
         </section>
+        )}
       </div>
       )}
 

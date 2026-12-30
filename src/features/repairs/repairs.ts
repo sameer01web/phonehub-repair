@@ -2011,7 +2011,70 @@ export async function recordQcCheck(
  */
 export async function getDeviceCostSummary(deviceId: string): Promise<DeviceCostSummary> {
   if (!supabase) {
-    return { device_id: deviceId, purchase_cost: 0, parts_cost: 0, labor_cost: 0, other_cost: 0, total_cost: 0 };
+    return { device_id: deviceId, purchase_cost: 0, parts_cost: 0, labor_cost: 0, incentive_cost: 0, other_cost: 0, total_cost: 0 };
+  }
+
+  // Helper: compute Technician Part-Wise Incentive for completed jobs on this device
+  let incentiveCost = 0;
+  try {
+    let rates: Record<string, number> = {
+      Display: 200,
+      Camera: 100,
+      Battery: 50,
+      IC: 300,
+      Charging: 80,
+      Speaker: 50,
+      Other: 0,
+    };
+    try {
+      const saved = localStorage.getItem("phonehub_incentive_rates_v1");
+      if (saved) rates = JSON.parse(saved);
+    } catch {}
+    try {
+      const { data: setRow } = await supabase
+        .from("app_settings")
+        .select("value")
+        .eq("key", "incentive_rates")
+        .maybeSingle();
+      if (setRow?.value && typeof setRow.value === "object") {
+        rates = setRow.value as Record<string, number>;
+      }
+    } catch {}
+
+    const { data: completedCards } = await supabase
+      .from("job_cards")
+      .select("id, status")
+      .eq("device_id", deviceId);
+    const doneIds = (completedCards || [])
+      .filter((j: any) => ["completed", "delivered", "final_handover_done"].includes(String(j.status || "").toLowerCase()))
+      .map((j: any) => j.id);
+
+    if (doneIds.length > 0) {
+      const { data: issuedRows } = await supabase
+        .from("stock_ledger")
+        .select("spare_part_id, quantity")
+        .in("job_card_id", doneIds)
+        .eq("movement_type", "issue");
+
+      const partIds = Array.from(new Set((issuedRows || []).map((r: any) => r.spare_part_id).filter(Boolean)));
+      const catById = new Map<string, string>();
+      if (partIds.length > 0) {
+        const { data: spRows } = await supabase
+          .from("spare_parts")
+          .select("id, category")
+          .in("id", partIds);
+        (spRows || []).forEach((sp: any) => catById.set(sp.id, String(sp.category || "Other")));
+      }
+
+      for (const row of issuedRows || []) {
+        const cat = catById.get((row as any).spare_part_id) || "Other";
+        const key = Object.keys(rates).find((k) => k.toLowerCase() === cat.toLowerCase());
+        const rate = key ? Number(rates[key] || 0) : 0;
+        incentiveCost += Math.abs(Number((row as any).quantity || 1)) * rate;
+      }
+    }
+  } catch {
+    // non-blocking
   }
 
   // 1. Try invoking secure calculate_device_cost RPC if present
@@ -2022,13 +2085,15 @@ export async function getDeviceCostSummary(deviceId: string): Promise<DeviceCost
     if (!rpcErr && rpcData) {
       const costObj = Array.isArray(rpcData) ? rpcData[0] : rpcData;
       if (costObj) {
+        const baseTotal = Number(costObj.total_cost || 0);
         return {
           device_id: deviceId,
           purchase_cost: Number(costObj.purchase_cost || 0),
           parts_cost: Number(costObj.parts_cost || 0),
           labor_cost: Number(costObj.labor_cost || 0),
+          incentive_cost: incentiveCost,
           other_cost: Number(costObj.other_cost || 0),
-          total_cost: Number(costObj.total_cost || 0),
+          total_cost: baseTotal + incentiveCost,
         };
       }
     }
@@ -2095,7 +2160,8 @@ export async function getDeviceCostSummary(deviceId: string): Promise<DeviceCost
     purchase_cost: purchaseCost,
     parts_cost: partsCost,
     labor_cost: laborCost,
+    incentive_cost: incentiveCost,
     other_cost: otherCost,
-    total_cost: purchaseCost + partsCost + laborCost + otherCost,
+    total_cost: purchaseCost + partsCost + laborCost + incentiveCost + otherCost,
   };
 }

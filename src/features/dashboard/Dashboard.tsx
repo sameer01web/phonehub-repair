@@ -429,12 +429,22 @@ export default function Dashboard() {
   // 7. Completed repairs
   const completedRepairs = filteredJobs.filter((j) => j.status === "completed").length;
 
-  // 8. Returned to Owner (Ready)
-  const deliveredPhones = devices.filter(
+  // 8. Returned to Owner (Ready) — includes both Shop-Owned & Customer Phones returned via OTP
+  const returnedShopDevices = devices.filter(
     (d) =>
       (d.custody_location || "owner_main") === "owner_main" &&
       (d.status === "ready_for_sale" || d.status === "sold")
-  ).length;
+  );
+  const returnedCustomerJobs = filteredJobs.filter((j) => {
+    if (!(j.is_customer_job || j.customer_job)) return false;
+    const custStatus = String(j.customer_job?.status || "").toLowerCase();
+    const cardStatus = String(j.status || "").toLowerCase();
+    const returnedStatuses = ["delivered", "final_handover_done", "handed_over", "returned_to_owner"];
+    return returnedStatuses.includes(custStatus) || returnedStatuses.includes(cardStatus);
+  });
+  const returnedShopCount = returnedShopDevices.length;
+  const returnedCustomerCount = returnedCustomerJobs.length;
+  const deliveredPhones = returnedShopCount + returnedCustomerCount;
 
   // 9. Total spare parts stock
   const totalSparePartsStock = parts.reduce((sum, p) => sum + Number(p.quantity || 0), 0);
@@ -530,7 +540,7 @@ export default function Dashboard() {
       value: deliveredPhones,
       icon: CheckSquare,
       color: "Green",
-      subtitle: "OTP verified & ready",
+      subtitle: `${returnedShopCount} Shop · ${returnedCustomerCount} Customer (OTP verified)`,
       link: "/devices",
     },
     {
@@ -825,23 +835,30 @@ export default function Dashboard() {
         };
       }
       case "delivered_phones": {
-        let list = devices.filter(
-          (d) =>
-            (d.custody_location || "owner_main") === "owner_main" &&
-            (d.status === "ready_for_sale" || d.status === "sold")
-        );
+        const mappedCustDevices = returnedCustomerJobs.map((j) => ({
+          id: j.id,
+          brand: j.customer_job?.brand || "Customer",
+          model: j.customer_job?.model_name || j.title || "Customer Phone",
+          imei: j.customer_job?.imei1 || "",
+          imei1: j.customer_job?.imei1 || "",
+          barcode_code: j.customer_job?.job_code || j.job_number || "",
+          status: "Customer Returned",
+          custody_location: "owner_main",
+        })) as any[];
+        let list = [...returnedShopDevices, ...mappedCustDevices];
         if (q) {
           list = list.filter(
             (d) =>
               d.brand?.toLowerCase().includes(q) ||
               d.model?.toLowerCase().includes(q) ||
-              (d.imei1 || d.imei || "").toLowerCase().includes(q)
+              (d.imei1 || d.imei || "").toLowerCase().includes(q) ||
+              (d.barcode_code || "").toLowerCase().includes(q)
           );
         }
         return {
           type: "devices" as const,
           title: "Returned to Owner (Ready)",
-          subtitle: "Owner Main handsets ready for sale or marked sold/delivered",
+          subtitle: `${returnedShopCount} Shop-Owned · ${returnedCustomerCount} Customer Phones returned via OTP`,
           icon: CheckSquare,
           color: "#059669",
           count: list.length,

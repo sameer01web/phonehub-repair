@@ -73,7 +73,7 @@ import {
   isDeviceQcReadyForReturn,
   type ShopHandoverType,
 } from "@/features/handovers/deviceHandovers";
-import { useAuth } from "@/lib/auth";
+import { useAuth, canViewPhoneFinancials } from "@/lib/auth";
 import type {
   Device,
   DeviceTimelineEvent,
@@ -103,6 +103,7 @@ export default function DevicesPage() {
   const activeRole = (authRole || profile?.role || "").toLowerCase();
   const isOwner = activeRole === "owner";
   const canEditOrDelete = isOwner || activeRole === "workshop_manager" || activeRole === "manager";
+  const showFinancials = canViewPhoneFinancials(activeRole);
   const [ownerOtpModal, setOwnerOtpModal] = useState<{
     type: "EDIT" | "DELETE";
     device: Device;
@@ -2191,6 +2192,19 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                   onChange={(e) => setFormReceivedDate(e.target.value)}
                 />
               </label>
+
+              {showFinancials && (
+                <label>
+                  Phone Purchase Cost (₹)
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="0"
+                    value={formPurchaseCost}
+                    onChange={(e) => setFormPurchaseCost(e.target.value)}
+                  />
+                </label>
+              )}
             </div>
 
             <div style={{ marginTop: "12px", display: "grid", gap: "10px" }}>
@@ -2455,6 +2469,7 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                         <th style={{ minWidth: "170px" }}>IMEI (Camera / Manual)</th>
                         <th>Color</th>
                         <th>Storage</th>
+                        {showFinancials && <th style={{ minWidth: "105px" }}>Phone Cost (₹)</th>}
                         <th>Initial Issue</th>
                         <th style={{ width: "40px" }}></th>
                       </tr>
@@ -2639,6 +2654,18 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                                 onChange={(val) => updateDynamicRow(row.id, "storage", val)}
                               />
                             </td>
+                            {showFinancials && (
+                              <td>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  placeholder="0"
+                                  value={row.cost || ""}
+                                  onChange={(e) => updateDynamicRow(row.id, "cost", e.target.value)}
+                                  style={{ width: "95px", padding: "5px 6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                                />
+                              </td>
+                            )}
                             <td style={{ minWidth: "185px" }}>
                               <IssueMultiSelect
                                 value={row.issue}
@@ -3300,11 +3327,22 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
               <div className="empty">Loading 360° lifecycle timeline and financial costs…</div>
             ) : (
               <div>
-                {/* Cost Rollup Card */}
-                {costSummary && (
-                  <div className="responsive-grid-4" style={{ gap: "10px", background: "#f8fafc", padding: "14px", borderRadius: "8px", border: "1px solid #e7edf5", marginBottom: "16px" }}>
+                {/* Cost Rollup Card (Owner / Workshop Manager / Inventory only) */}
+                {showFinancials && costSummary && (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+                      gap: "10px",
+                      background: "#f8fafc",
+                      padding: "14px",
+                      borderRadius: "8px",
+                      border: "1px solid #e7edf5",
+                      marginBottom: "16px",
+                    }}
+                  >
                     <div>
-                      <small style={{ color: "#8291a5", fontSize: "10px" }}>Acquisition Cost</small>
+                      <small style={{ color: "#8291a5", fontSize: "10px" }}>Phone Cost</small>
                       <b style={{ display: "block", fontSize: "15px" }}>₹{costSummary.purchase_cost.toLocaleString("en-IN")}</b>
                     </div>
                     <div>
@@ -3312,11 +3350,15 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                       <b style={{ display: "block", fontSize: "15px", color: "#e68a2e" }}>₹{costSummary.parts_cost.toLocaleString("en-IN")}</b>
                     </div>
                     <div>
-                      <small style={{ color: "#8291a5", fontSize: "10px" }}>Labour & Ops</small>
+                      <small style={{ color: "#8291a5", fontSize: "10px" }}>Tech Incentive</small>
+                      <b style={{ display: "block", fontSize: "15px", color: "#0284c7" }}>₹{(costSummary.incentive_cost || 0).toLocaleString("en-IN")}</b>
+                    </div>
+                    <div>
+                      <small style={{ color: "#8291a5", fontSize: "10px" }}>Labour &amp; Ops</small>
                       <b style={{ display: "block", fontSize: "15px", color: "#7955c7" }}>₹{costSummary.labor_cost.toLocaleString("en-IN")}</b>
                     </div>
                     <div>
-                      <small style={{ color: "#8291a5", fontSize: "10px" }}>Cumulative Total Cost</small>
+                      <small style={{ color: "#8291a5", fontSize: "10px" }}>Actual Total Cost</small>
                       <b style={{ display: "block", fontSize: "15px", color: "#15945b" }}>₹{costSummary.total_cost.toLocaleString("en-IN")}</b>
                     </div>
                   </div>

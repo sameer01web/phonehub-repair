@@ -80,6 +80,7 @@ export type DeviceCostSummary = {
   purchase_cost: number;
   parts_cost: number;
   labor_cost: number;
+  incentive_cost?: number;
   other_cost?: number;
   total_cost: number;
 };

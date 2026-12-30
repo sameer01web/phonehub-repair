@@ -36,6 +36,24 @@ export function canProcessGoodsReceiptFifo(role?: string | null): boolean {
   return ALLOWED_FIFO_ROLES.some((r) => r.toLowerCase() === normalized);
 }
 
+/**
+ * Roles permitted to view/enter Phone Purchase Cost & Actual Landing Cost:
+ * owner, workshop_manager, inventory (hidden from technician, qc_inspector, etc.)
+ */
+export const ALLOWED_PHONE_FINANCIAL_ROLES: string[] = [
+  "owner",
+  "owner_admin",
+  "workshop_manager",
+  "manager",
+  "inventory",
+];
+
+export function canViewPhoneFinancials(role?: string | null): boolean {
+  if (!role) return false;
+  const normalized = role.trim().toLowerCase();
+  return ALLOWED_PHONE_FINANCIAL_ROLES.some((r) => r.toLowerCase() === normalized);
+}
+
 export interface AuthState {
   user: User | null;
   session: Session | null;
