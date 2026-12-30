@@ -270,6 +270,11 @@ export default function RepairJobWorkbench({
   const [returnRemark, setReturnRemark] = useState("");
   const [transferTechId, setTransferTechId] = useState("");
   const [jobReworkLogs, setJobReworkLogs] = useState<TechReworkLog[]>([]);
+  const [latestQcRework, setLatestQcRework] = useState<{
+    failure_reason: string;
+    rework_notes?: string | null;
+    checked_at?: string;
+  } | null>(null);
   const partScanInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -302,6 +307,29 @@ export default function RepairJobWorkbench({
     setComplaintDraft(job.complaint || "");
     setLocalError(null);
     setJobReworkLogs(loadTechReworkLogs().filter((l) => l.job_card_id === job.id));
+    setLatestQcRework(null);
+
+    if (supabase) {
+      supabase
+        .from("qc_checks")
+        .select("failure_reason, rework_notes, checked_at, overall_result")
+        .or(job.device_id ? `job_card_id.eq.${job.id},device_id.eq.${job.device_id}` : `job_card_id.eq.${job.id}`)
+        .eq("overall_result", "rework")
+        .order("checked_at", { ascending: false })
+        .limit(1)
+        .then(
+          ({ data }) => {
+            if (active && data && data.length > 0 && data[0].failure_reason) {
+              setLatestQcRework({
+                failure_reason: data[0].failure_reason,
+                rework_notes: data[0].rework_notes,
+                checked_at: data[0].checked_at,
+              });
+            }
+          },
+          () => {}
+        );
+    }
 
     let active = true;
     setLoadingParts(true);
@@ -1384,6 +1412,34 @@ export default function RepairJobWorkbench({
                         );
                       })}
                   </div>
+                  {/* QC 2 Rework Alert Banner (shows new defects found at QC 2) */}
+                  {(latestQcRework || (job.diagnosis && job.diagnosis.startsWith("QC 2 Rework:"))) && (
+                    <div
+                      style={{
+                        marginTop: "10px",
+                        padding: "9px 12px",
+                        borderRadius: "8px",
+                        background: "#fff1f2",
+                        border: "1.5px solid #fda4af",
+                        color: "#9f1239",
+                        fontSize: "12.5px",
+                      }}
+                    >
+                      <div style={{ fontWeight: 800, display: "flex", alignItems: "center", gap: "6px" }}>
+                        <span>⚠ QC 2 Rework — New / Unresolved Issue:</span>
+                      </div>
+                      <div style={{ marginTop: "3px", fontWeight: 700 }}>
+                        {latestQcRework?.failure_reason ||
+                          job.diagnosis?.replace(/^QC 2 Rework:\s*/i, "")}
+                      </div>
+                      {latestQcRework?.rework_notes && (
+                        <div style={{ marginTop: "2px", fontSize: "11.5px", color: "#881337" }}>
+                          <b>QC Notes:</b> {latestQcRework.rework_notes}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <IssueMultiSelect
                     open={editingComplaint}
                     onOpenChange={setEditingComplaint}

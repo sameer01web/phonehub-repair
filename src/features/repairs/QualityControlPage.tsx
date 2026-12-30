@@ -304,6 +304,18 @@ export default function QualityControlPage() {
     }
   }, [searchParams, allDevices, jobs]);
 
+  const deviceById = useMemo(() => {
+    const m = new Map<string, Device>();
+    allDevices.forEach((d) => m.set(d.id, d));
+    return m;
+  }, [allDevices]);
+
+  const jobById = useMemo(() => {
+    const m = new Map<string, Job>();
+    jobs.forEach((j) => m.set(j.id, j));
+    return m;
+  }, [jobs]);
+
   const filteredQcList = useMemo(() => {
     if (filterVerdict === "passed") return qcList.filter((q) => q.is_passed);
     if (filterVerdict === "rework") return qcList.filter((q) => !q.is_passed);
@@ -1193,13 +1205,28 @@ export default function QualityControlPage() {
                               <span className="tag" style={{ background: "#ede9fe", color: "#6d28d9", fontWeight: 700, fontSize: "10px" }}>
                                 {q.customer_job.job_code}
                               </span>
-                              <div style={{ fontSize: "11px", fontWeight: 600, marginTop: "2px" }}>
+                              <div style={{ fontSize: "12px", fontWeight: 700, marginTop: "2px", color: "#0f172a" }}>
                                 {q.customer_job.brand ? `${q.customer_job.brand} ` : ""}{q.customer_job.model_name}
                               </div>
+                              {q.customer_job.imei1 && (
+                                <div style={{ fontSize: "11px", color: "#64748b" }}>IMEI: {q.customer_job.imei1}</div>
+                              )}
                             </div>
-                          ) : (
-                            <code>{q.device_id ? `${q.device_id.slice(0, 13)}...` : "—"}</code>
-                          )}
+                          ) : (() => {
+                            const dev = q.device_id ? deviceById.get(q.device_id) : undefined;
+                            if (!dev) return <code>{q.device_id ? `${q.device_id.slice(0, 13)}...` : "—"}</code>;
+                            return (
+                              <div>
+                                <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a" }}>
+                                  {dev.brand} {dev.model}
+                                </div>
+                                <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                                  IMEI: {dev.imei1 || dev.imei || "—"}
+                                  {dev.barcode_code ? ` · ${dev.barcode_code}` : ""}
+                                </div>
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td>
                           {q.is_passed ? (
@@ -1216,7 +1243,13 @@ export default function QualityControlPage() {
                         <td style={{ maxWidth: "250px", overflow: "hidden", textOverflow: "ellipsis" }}>
                           {q.rework_notes || "—"}
                         </td>
-                        <td>{q.job_card_id ? <code>#{q.job_card_id.slice(0, 8)}</code> : "Direct Release"}</td>
+                        <td>
+                          {(() => {
+                            if (!q.job_card_id) return "Direct Release";
+                            const jc = jobById.get(q.job_card_id);
+                            return <code style={{ fontWeight: 700, color: "#0176d3" }}>#{jc?.job_number || q.job_card_id.slice(0, 8)}</code>;
+                          })()}
+                        </td>
                         <td style={{ textAlign: "right" }}>
                           <button
                             type="button"
@@ -1300,7 +1333,10 @@ export default function QualityControlPage() {
                   </>
                 )
               ) : (
-                filteredQcList.map((q) => (
+                filteredQcList.map((q) => {
+                  const dev = q.device_id ? deviceById.get(q.device_id) : undefined;
+                  const jc = q.job_card_id ? jobById.get(q.job_card_id) : undefined;
+                  return (
                   <div key={q.id} className="mobile-qc-card">
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
                       <div>
@@ -1313,7 +1349,23 @@ export default function QualityControlPage() {
                             <XIcon size={11} style={{ display: "inline", marginRight: 3 }} /> REWORK REQUIRED
                           </span>
                         )}
-                        <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px" }}>
+                        <div style={{ fontSize: "12.5px", fontWeight: 700, color: "#0f172a", marginTop: "5px" }}>
+                          {q.customer_job
+                            ? `${q.customer_job.brand || ""} ${q.customer_job.model_name || "Customer Phone"}`.trim()
+                            : dev
+                              ? `${dev.brand} ${dev.model}`
+                              : "Device Audit"}
+                        </div>
+                        <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                          IMEI: {q.customer_job?.imei1 || dev?.imei1 || dev?.imei || "—"}
+                          {jc?.job_number ? ` · #${jc.job_number}` : ""}
+                        </div>
+                        {!q.is_passed && q.failure_reason && (
+                          <div style={{ fontSize: "11.5px", color: "#b42318", fontWeight: 600, marginTop: "4px" }}>
+                            Issue: {q.failure_reason}
+                          </div>
+                        )}
+                        <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "3px" }}>
                           {new Date(q.checked_at).toLocaleString("en-IN")}
                         </div>
                       </div>
@@ -1327,7 +1379,8 @@ export default function QualityControlPage() {
                       </button>
                     </div>
                   </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>
@@ -1974,10 +2027,19 @@ export default function QualityControlPage() {
                 <p>
                   Audit Date: {new Date(selectedQcForView.checked_at).toLocaleString("en-IN")} |{" "}
                   {selectedQcForView.customer_job ? (
-                    <>Customer Job: <code>{selectedQcForView.customer_job.job_code}</code></>
-                  ) : (
-                    <>Device ID: <code>{selectedQcForView.device_id ? `${selectedQcForView.device_id.slice(0, 16)}...` : "—"}</code></>
-                  )}
+                    <>Customer Job: <code>{selectedQcForView.customer_job.job_code}</code> ({selectedQcForView.customer_job.brand} {selectedQcForView.customer_job.model_name})</>
+                  ) : (() => {
+                    const dev = selectedQcForView.device_id ? deviceById.get(selectedQcForView.device_id) : undefined;
+                    const jc = selectedQcForView.job_card_id ? jobById.get(selectedQcForView.job_card_id) : undefined;
+                    return dev ? (
+                      <>
+                        <b>{dev.brand} {dev.model}</b> · IMEI: <code>{dev.imei1 || dev.imei || "—"}</code>
+                        {jc?.job_number ? <> · Job <code>#{jc.job_number}</code></> : null}
+                      </>
+                    ) : (
+                      <>Device ID: <code>{selectedQcForView.device_id ? `${selectedQcForView.device_id.slice(0, 16)}...` : "—"}</code></>
+                    );
+                  })()}
                 </p>
               </div>
               <button type="button" className="icon-btn" onClick={() => setSelectedQcForView(null)}>×</button>

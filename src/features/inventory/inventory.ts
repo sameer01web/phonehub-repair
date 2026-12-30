@@ -1256,14 +1256,23 @@ export async function removeIssuedSparePart(entry: {
   if (entry.spare_part_id && qty > 0) {
     const { data: part } = await supabase
       .from("spare_parts")
-      .select("quantity")
+      .select("id, sku, part_name, category, current_stock, purchase_price")
       .eq("id", entry.spare_part_id)
       .maybeSingle();
     if (part) {
+      const restoredStock = Number(part.current_stock || 0) + qty;
       await supabase
         .from("spare_parts")
-        .update({ quantity: Number(part.quantity || 0) + qty })
+        .update({ current_stock: restoredStock })
         .eq("id", entry.spare_part_id);
+
+      await syncSparePartToM14Parts({
+        sku: part.sku,
+        name: part.part_name || part.sku,
+        category: part.category || "Other",
+        stock_qty: restoredStock,
+        unit_cost: Number(part.purchase_price ?? 0),
+      });
     }
   }
 }

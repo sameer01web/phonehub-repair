@@ -1890,6 +1890,19 @@ export async function recordCustomerQcCheck(
     throw new Error(error.message);
   }
 
+  if (!passed && failureReason.trim()) {
+    try {
+      await supabase
+        .from("job_cards")
+        .update({
+          diagnosis: `QC 2 Rework: ${failureReason.trim()}${reworkNotes.trim() ? ` (${reworkNotes.trim()})` : ""}`,
+        })
+        .eq("id", jobCardId);
+    } catch {
+      // non-blocking
+    }
+  }
+
   return {
     id: data?.qc_id || `qc_${Date.now()}`,
     device_id: null,
@@ -1966,7 +1979,13 @@ export async function recordQcCheck(
     // Rejection sends device to repair with rework instructions
     await updateDevice(deviceId, { status: "in_repair" });
     if (jobCardId) {
-      await supabase.from("job_cards").update({ status: "in_progress" }).eq("id", jobCardId);
+      await supabase
+        .from("job_cards")
+        .update({
+          status: "in_progress",
+          diagnosis: `QC 2 Rework: ${failureReason.trim() || "Rework Required"}${reworkNotes.trim() ? ` (${reworkNotes.trim()})` : ""}`,
+        })
+        .eq("id", jobCardId);
     }
     await addDeviceTimelineEvent(
       deviceId,
