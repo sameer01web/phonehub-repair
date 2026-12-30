@@ -236,7 +236,7 @@ Deno.serve(async (req) => {
           actionType === 'CUSTOMER_TO_WORKSHOP'
             ? ['workshop_manager', 'manager']
             : ['owner', 'owner_admin'];
-        const { data: roleProfiles } = await admin
+        const { data: roleProfiles } = await db
           .from('profiles')
           .select('email, role, is_active')
           .in('role', targetRoles)
