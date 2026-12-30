@@ -1901,6 +1901,7 @@ export function HandoversPage() {
             }}
           >
             {error && <ErrorText error={error} />}
+            {notice && <Notice message={notice} />}
 
             {dialog === 'shop_handover' && (
               <div style={{ display: 'grid', gap: 14, width: '100%', minWidth: 0 }}>

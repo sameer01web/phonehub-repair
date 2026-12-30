@@ -2910,7 +2910,11 @@ export default function ReportsPage() {
                 ) : (
                   filteredJobsByDate.map((job) => {
                     const devMeta = getJobTargetDisplay(job);
-                    const phoneCost = Number(job.device?.purchase_cost || 0);
+                    const phoneCost = Number(
+                      job.device?.purchase_cost ??
+                        devices.find((d) => d.id === job.device_id)?.purchase_cost ??
+                        0
+                    );
                     const partsCost = Number(job.parts_cost || 0);
                     const totalRepairCost = Number(job.total_repair_cost || (job as any).final_cost || partsCost);
                     const laborCost = Number((job as any).labor_cost || job.actual_labor_cost || Math.max(0, totalRepairCost - partsCost));
@@ -3008,7 +3012,11 @@ export default function ReportsPage() {
             ) : (
               filteredJobsByDate.map((job) => {
                 const devMeta = getJobTargetDisplay(job);
-                const phoneCost = Number(job.device?.purchase_cost || 0);
+                const phoneCost = Number(
+                  job.device?.purchase_cost ??
+                    devices.find((d) => d.id === job.device_id)?.purchase_cost ??
+                    0
+                );
                 const partsCost = Number(job.parts_cost || 0);
                 const totalRepairCost = Number(job.total_repair_cost || (job as any).final_cost || partsCost);
                 const laborCost = Number((job as any).labor_cost || job.actual_labor_cost || Math.max(0, totalRepairCost - partsCost));

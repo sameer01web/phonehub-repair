@@ -9,5 +9,17 @@ window.addEventListener("vite:preloadError", () => {
   }
 });
 
+// Prevent mouse-wheel scroll from accidentally changing <input type="number"> values
+document.addEventListener(
+  "wheel",
+  () => {
+    const el = document.activeElement as HTMLInputElement | null;
+    if (el && el.tagName === "INPUT" && el.type === "number") {
+      el.blur();
+    }
+  },
+  { passive: true }
+);
+
 const client=new QueryClient();
 ReactDOM.createRoot(document.getElementById("root")!).render(<React.StrictMode><QueryClientProvider client={client}><BrowserRouter><App/></BrowserRouter></QueryClientProvider></React.StrictMode>);

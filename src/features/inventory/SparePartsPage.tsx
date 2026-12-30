@@ -88,9 +88,9 @@ export default function SparePartsPage() {
   const [newSku, setNewSku] = useState("");
   const [newName, setNewName] = useState("");
   const [newCategory, setNewCategory] = useState("Display");
-  const [newQty, setNewQty] = useState("0");
+  const [newQty, setNewQty] = useState("");
   const [newReorder, setNewReorder] = useState("5");
-  const [newUnitCost, setNewUnitCost] = useState("0");
+  const [newUnitCost, setNewUnitCost] = useState("");
   const [newCompatible, setNewCompatible] = useState("");
 
   // Form: Receive FIFO
@@ -110,7 +110,7 @@ export default function SparePartsPage() {
   const [editName, setEditName] = useState("");
   const [editCategory, setEditCategory] = useState("Display");
   const [editCompatible, setEditCompatible] = useState("");
-  const [editUnitCost, setEditUnitCost] = useState("0");
+  const [editUnitCost, setEditUnitCost] = useState("");
   const [editReorder, setEditReorder] = useState("5");
 
   const [submitting, setSubmitting] = useState(false);

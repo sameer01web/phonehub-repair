@@ -832,6 +832,7 @@ export async function getJobCards(statusFilter = ""): Promise<Job[]> {
           imei,
           barcode_code,
           custody_location,
+          purchase_cost,
           status
         ),
         jobs (
@@ -883,6 +884,7 @@ export async function getJobCards(statusFilter = ""): Promise<Job[]> {
           brand,
           model,
           imei,
+          purchase_cost,
           status
         ),
         job_assignments!job_assignments_job_card_id_fkey (

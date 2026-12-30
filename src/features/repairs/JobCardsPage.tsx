@@ -240,10 +240,10 @@ export default function JobCardsPage() {
   const [complaint, setComplaint] = useState("");
   const [diagnosis, setDiagnosis] = useState("");
   const [priority, setPriority] = useState("Normal");
-  const [estimatedCost, setEstimatedCost] = useState("0");
+  const [estimatedCost, setEstimatedCost] = useState("");
   const [initialTechId, setInitialTechId] = useState("");
   const [initialTask, setInitialTask] = useState("Screen & Touch Replacement");
-  const [initialLaborCost, setInitialLaborCost] = useState("0");
+  const [initialLaborCost, setInitialLaborCost] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
 
@@ -438,10 +438,10 @@ export default function JobCardsPage() {
     setComplaint("");
     setDiagnosis("");
     setPriority("Normal");
-    setEstimatedCost("0");
+    setEstimatedCost("");
     setInitialTechId(staffList.find((s) => s.role === "technician")?.id || "");
     setInitialTask("General Hardware Diagnostic");
-    setInitialLaborCost("0");
+    setInitialLaborCost("");
   }
 
   async function handleCreateJob(e?: React.FormEvent) {

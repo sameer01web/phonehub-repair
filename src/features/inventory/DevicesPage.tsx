@@ -324,7 +324,7 @@ export default function DevicesPage() {
   const [formColor, setFormColor] = useState("Black");
   const [formStorage, setFormStorage] = useState("128GB");
   const [formCondition, setFormCondition] = useState<DeviceCondition>("Good");
-  const [formPurchaseCost, setFormPurchaseCost] = useState("0");
+  const [formPurchaseCost, setFormPurchaseCost] = useState("");
   const [formReceivedDate, setFormReceivedDate] = useState(new Date().toISOString().split("T")[0]);
   const [formInitialIssue, setFormInitialIssue] = useState("");
   const [formShipmentId, setFormShipmentId] = useState("");
@@ -390,7 +390,7 @@ export default function DevicesPage() {
   const [editStorage, setEditStorage] = useState("128GB");
   const [editCondition, setEditCondition] = useState<DeviceCondition>("Good");
   const [editStatus, setEditStatus] = useState("received");
-  const [editPurchaseCost, setEditPurchaseCost] = useState("0");
+  const [editPurchaseCost, setEditPurchaseCost] = useState("");
   const [editNotes, setEditNotes] = useState("");
   const [editIssue, setEditIssue] = useState("");
 
@@ -720,7 +720,7 @@ export default function DevicesPage() {
     setFormColor("Black");
     setFormStorage("128GB");
     setFormCondition("Good");
-    setFormPurchaseCost("0");
+    setFormPurchaseCost("");
     setFormReceivedDate(new Date().toISOString().split("T")[0]);
     setFormInitialIssue("");
     setFormShipmentId("");
@@ -2199,23 +2199,23 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                   <input
                     type="number"
                     min="0"
-                    placeholder="0"
+                    placeholder="Enter cost (e.g. 15000)"
                     value={formPurchaseCost}
                     onChange={(e) => setFormPurchaseCost(e.target.value)}
                   />
                 </label>
               )}
-            </div>
 
-            <div style={{ marginTop: "12px", display: "grid", gap: "10px" }}>
-              <label style={{ fontSize: "11px", color: "#687b92", display: "grid", gap: "4px" }}>
-                Initial Issue / Reported Problem (QC 1 at Load)
+              <div style={{ display: "grid", gap: "7px", ...(showFinancials ? {} : { gridColumn: "1 / -1" }) }}>
+                <span style={{ fontSize: "11px", color: "#687b92", fontWeight: 600 }}>
+                  Initial Issue / Reported Problem (QC 1 at Load)
+                </span>
                 <IssueMultiSelect
                   value={formInitialIssue}
                   placeholder="-- Select Issue --"
                   onChange={(val) => setFormInitialIssue(val === INITIAL_ISSUE_NO_ISSUE ? "" : val)}
                 />
-              </label>
+              </div>
             </div>
 
             <label
