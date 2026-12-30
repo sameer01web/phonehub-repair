@@ -177,15 +177,32 @@ export function CustomerPhonesPage() {
         changes.push({ field: label, before: beforeVal || '—', after: afterVal || '—' });
       }
     }
-    requestCustomerOtp('EDIT', editingCustomer, changes, {
+    const cleanBranch = editCustForm.branch.trim();
+    const cleanBrand = editCustForm.brand.trim();
+    const cleanModel = editCustForm.model.trim();
+    const matchedBranch = branches.find(
+      (b: AnyRow) =>
+        (b.name || b.branch_name || b.title || '').toLowerCase() === cleanBranch.toLowerCase() ||
+        (b.code || '').toLowerCase() === cleanBranch.toLowerCase()
+    );
+    const matchedModel = phoneModels.find(
+      (m: AnyRow) =>
+        (m.brand || '').toLowerCase() === cleanBrand.toLowerCase() &&
+        (m.name || m.model_name || m.model || '').toLowerCase() === cleanModel.toLowerCase()
+    );
+
+    const patch: Record<string, any> = {
       customer_name: editCustForm.customer_name.trim(),
-      mobile: editCustForm.mobile.trim(),
-      branch: editCustForm.branch.trim(),
-      brand: editCustForm.brand.trim(),
-      model: editCustForm.model.trim(),
+      customer_phone: editCustForm.mobile.trim(),
+      model_name: cleanModel,
       imei1: editCustForm.imei1.trim(),
-      notes: editCustForm.notes.trim() || null,
-    });
+      initial_problems: editCustForm.notes.trim() || null,
+    };
+    if (matchedBranch?.id) patch.branch_id = matchedBranch.id;
+    if (matchedBranch?.code || cleanBranch) patch.branch_code = matchedBranch?.code || cleanBranch;
+    if (matchedModel?.id) patch.model_id = matchedModel.id;
+
+    requestCustomerOtp('EDIT', editingCustomer, changes, patch);
   }
 
   async function verifyCustomerOtp() {
