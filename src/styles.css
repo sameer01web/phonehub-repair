@@ -172,8 +172,8 @@ nav a:hover {
 
 .topbar {
   height: 68px;
-  background: #0f172a;
-  border-bottom: 1px solid #1e293b;
+  background: linear-gradient(90deg, #0176d3 0%, #025bb5 100%);
+  border-bottom: 1px solid #015aa3;
   color: #f8fafc;
   display: flex;
   align-items: center;
@@ -1030,8 +1030,8 @@ select option {
     height: 56px !important;
     padding: 0 14px !important;
     z-index: 25 !important;
-    background: #0f172a !important;
-    border-bottom: 1px solid #1e293b !important;
+    background: linear-gradient(90deg, #0176d3 0%, #025bb5 100%) !important;
+    border-bottom: 1px solid #015aa3 !important;
     color: #f8fafc !important;
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12) !important;
     display: flex !important;
@@ -1054,8 +1054,8 @@ select option {
     align-items: center !important;
     gap: 8px !important;
     flex-shrink: 0 !important;
-    background: #3b2d7a !important;
-    border: 1px solid rgba(167, 139, 250, 0.35) !important;
+    background: rgba(255, 255, 255, 0.16) !important;
+    border: 1px solid rgba(255, 255, 255, 0.3) !important;
     border-radius: 999px !important;
     padding: 3px 12px 3px 4px !important;
     color: #ffffff !important;

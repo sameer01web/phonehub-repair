@@ -9,7 +9,7 @@ import {
   Download,
   Camera,
 } from 'lucide-react';
-import { fmt, prettify, type AnyRow, type Field } from '../lib/types';
+import { fmt, prettify, type AnyRow, type Field } from '@/types';
 
 export function Loading() {
   return (

@@ -1,4 +1,4 @@
-import type { Field, ModuleDef } from './types';
+import type { Field, ModuleDef } from '@/types';
 
 const f = (
   name: string,

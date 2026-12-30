@@ -8,8 +8,11 @@ DO $$
 DECLARE
   t text;
   tables_to_clear text[] := ARRAY[
+    'technician_remarks',
+    'supplier_return_events',
     'part_stock_dispositions',
     'supplier_returns',
+    'purchase_payments',
     'inventory_transactions',
     'part_batches',
     'purchase_items',
@@ -24,6 +27,8 @@ DECLARE
     'device_handover_items',
     'device_handovers',
     'handovers',
+    'customer_repair_jobs',
+    'customer_phones',
     'device_cost_entries',
     'device_timeline',
     'devices',

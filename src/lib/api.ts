@@ -1,5 +1,5 @@
-import { supabase } from './supabase';
-import type { AnyRow } from './types';
+import { supabase } from '@/lib/supabase';
+import type { AnyRow } from '@/types';
 
 export const err = (e: unknown): string => {
   if (e instanceof Error) return e.message;

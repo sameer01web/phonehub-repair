@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { supabase } from "./supabase";
-import type { Profile, UserRole } from "./types";
+import { supabase } from "@/lib/supabase";
+import type { Profile, UserRole } from "@/types";
 import type { Session, User } from "@supabase/supabase-js";
 
 export const VALID_ROLES = [
