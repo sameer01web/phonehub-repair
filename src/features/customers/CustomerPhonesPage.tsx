@@ -99,6 +99,7 @@ export function CustomerPhonesPage() {
     imei1: '',
     notes: '',
   });
+  const [editCustInitialForm, setEditCustInitialForm] = useState(editCustForm);
   const [custOtpModal, setCustOtpModal] = useState<{
     action: 'EDIT' | 'DELETE' | 'TO_WORKSHOP' | 'TO_OWNER';
     row: AnyRow;
@@ -137,9 +138,9 @@ export function CustomerPhonesPage() {
                 : action === 'TO_OWNER'
                   ? 'CUSTOMER_TO_OWNER'
                   : 'EDIT',
-          brand_model: `${row.brand || ''} ${row.model || ''}`.trim(),
-          imei: row.imei1 || '—',
-          phb_code: row.customer_code || row.id.slice(0, 8),
+          brand_model: `${row.brand || editCustForm.brand || ''} ${row.model || row.model_name || editCustForm.model || ''}`.trim() || 'Phone',
+          imei: row.imei1 || row.imei || '—',
+          phb_code: row.job_code || row.customer_code || row.id.slice(0, 8),
           changes: changes || [],
         },
       });
@@ -154,6 +155,37 @@ export function CustomerPhonesPage() {
     } finally {
       setCustOtpSending(false);
     }
+  }
+
+  function submitEditCustomerForm(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingCustomer) return;
+    const changes: { field: string; before: string; after: string }[] = [];
+    const pairs: Array<[string, keyof typeof editCustForm]> = [
+      ['Customer Name', 'customer_name'],
+      ['Mobile', 'mobile'],
+      ['Branch', 'branch'],
+      ['Brand', 'brand'],
+      ['Model', 'model'],
+      ['IMEI 1', 'imei1'],
+      ['Notes', 'notes'],
+    ];
+    for (const [label, key] of pairs) {
+      const beforeVal = String(editCustInitialForm[key] || '').trim();
+      const afterVal = String(editCustForm[key] || '').trim();
+      if (beforeVal !== afterVal) {
+        changes.push({ field: label, before: beforeVal || '—', after: afterVal || '—' });
+      }
+    }
+    requestCustomerOtp('EDIT', editingCustomer, changes, {
+      customer_name: editCustForm.customer_name.trim(),
+      mobile: editCustForm.mobile.trim(),
+      branch: editCustForm.branch.trim(),
+      brand: editCustForm.brand.trim(),
+      model: editCustForm.model.trim(),
+      imei1: editCustForm.imei1.trim(),
+      notes: editCustForm.notes.trim() || null,
+    });
   }
 
   async function verifyCustomerOtp() {
@@ -1219,40 +1251,7 @@ export function CustomerPhonesPage() {
                                       <form
                                         className="modal"
                                         style={{ maxWidth: '500px' }}
-                                        onSubmit={(e) => {
-                                          e.preventDefault();
-                                          const changes: { field: string; before: string; after: string }[] = [];
-                                          if ((editingCustomer.customer_name || '') !== editCustForm.customer_name.trim()) {
-                                            changes.push({ field: 'Customer Name', before: editingCustomer.customer_name || '—', after: editCustForm.customer_name.trim() });
-                                          }
-                                          if ((editingCustomer.mobile || '') !== editCustForm.mobile.trim()) {
-                                            changes.push({ field: 'Mobile', before: editingCustomer.mobile || '—', after: editCustForm.mobile.trim() });
-                                          }
-                                          if ((editingCustomer.branch || '') !== editCustForm.branch.trim()) {
-                                            changes.push({ field: 'Branch', before: editingCustomer.branch || '—', after: editCustForm.branch.trim() });
-                                          }
-                                          if ((editingCustomer.brand || '') !== editCustForm.brand.trim()) {
-                                            changes.push({ field: 'Brand', before: editingCustomer.brand || '—', after: editCustForm.brand.trim() });
-                                          }
-                                          if ((editingCustomer.model || '') !== editCustForm.model.trim()) {
-                                            changes.push({ field: 'Model', before: editingCustomer.model || '—', after: editCustForm.model.trim() });
-                                          }
-                                          if ((editingCustomer.imei1 || '') !== editCustForm.imei1.trim()) {
-                                            changes.push({ field: 'IMEI 1', before: editingCustomer.imei1 || '—', after: editCustForm.imei1.trim() });
-                                          }
-                                          if ((editingCustomer.notes || '') !== editCustForm.notes.trim()) {
-                                            changes.push({ field: 'Notes', before: editingCustomer.notes || '—', after: editCustForm.notes.trim() });
-                                          }
-                                          requestCustomerOtp('EDIT', editingCustomer, changes, {
-                                            customer_name: editCustForm.customer_name.trim(),
-                                            mobile: editCustForm.mobile.trim(),
-                                            branch: editCustForm.branch.trim(),
-                                            brand: editCustForm.brand.trim(),
-                                            model: editCustForm.model.trim(),
-                                            imei1: editCustForm.imei1.trim(),
-                                            notes: editCustForm.notes.trim() || null,
-                                          });
-                                        }}
+                                        onSubmit={submitEditCustomerForm}
                                       >
                                         <div className="modal-head">
                                           <div>
@@ -1542,7 +1541,7 @@ export function CustomerPhonesPage() {
                                     '';
                                   const rawIssue = r.initial_problems ?? r.reported_problems ?? r.notes ?? r.condition_notes ?? r.intake_notes ?? '';
                                   const issueText = Array.isArray(rawIssue) ? rawIssue.join(', ') : String(rawIssue || '');
-                                  setEditCustForm({
+                                  const initialForm = {
                                     customer_name: r.customer_name || '',
                                     mobile: r.mobile || r.customer_phone || '',
                                     branch: resolvedBranch,
@@ -1550,7 +1549,9 @@ export function CustomerPhonesPage() {
                                     model: resolvedModel,
                                     imei1: r.imei1 || r.imei || '',
                                     notes: issueText,
-                                  });
+                                  };
+                                  setEditCustForm(initialForm);
+                                  setEditCustInitialForm(initialForm);
                                 }}
                                 title="Edit Customer Record (Owner OTP Required)"
                               >
@@ -2267,7 +2268,7 @@ export function CustomerPhonesPage() {
                               const rawIssue = r.initial_problems ?? r.reported_problems ?? r.notes ?? r.condition_notes ?? r.intake_notes ?? '';
                               const issueText = Array.isArray(rawIssue) ? rawIssue.join(', ') : String(rawIssue || '');
                               setEditingCustomer(r);
-                              setEditCustForm({
+                              const initialForm = {
                                 customer_name: r.customer_name || '',
                                 mobile: r.mobile || r.customer_phone || '',
                                 branch: resolvedBranch,
@@ -2275,7 +2276,9 @@ export function CustomerPhonesPage() {
                                 model: resolvedModel,
                                 imei1: r.imei1 || r.imei || '',
                                 notes: issueText,
-                              });
+                              };
+                              setEditCustForm(initialForm);
+                              setEditCustInitialForm(initialForm);
                             }}
                           >
                             Edit
@@ -3315,40 +3318,7 @@ export function CustomerPhonesPage() {
                       <form
                         className="modal"
                         style={{ maxWidth: '500px' }}
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const changes: { field: string; before: string; after: string }[] = [];
-                          if ((editingCustomer.customer_name || '') !== editCustForm.customer_name.trim()) {
-                            changes.push({ field: 'Customer Name', before: editingCustomer.customer_name || '—', after: editCustForm.customer_name.trim() });
-                          }
-                          if ((editingCustomer.mobile || '') !== editCustForm.mobile.trim()) {
-                            changes.push({ field: 'Mobile', before: editingCustomer.mobile || '—', after: editCustForm.mobile.trim() });
-                          }
-                          if ((editingCustomer.branch || '') !== editCustForm.branch.trim()) {
-                            changes.push({ field: 'Branch', before: editingCustomer.branch || '—', after: editCustForm.branch.trim() });
-                          }
-                          if ((editingCustomer.brand || '') !== editCustForm.brand.trim()) {
-                            changes.push({ field: 'Brand', before: editingCustomer.brand || '—', after: editCustForm.brand.trim() });
-                          }
-                          if ((editingCustomer.model || '') !== editCustForm.model.trim()) {
-                            changes.push({ field: 'Model', before: editingCustomer.model || '—', after: editCustForm.model.trim() });
-                          }
-                          if ((editingCustomer.imei1 || '') !== editCustForm.imei1.trim()) {
-                            changes.push({ field: 'IMEI 1', before: editingCustomer.imei1 || '—', after: editCustForm.imei1.trim() });
-                          }
-                          if ((editingCustomer.notes || '') !== editCustForm.notes.trim()) {
-                            changes.push({ field: 'Notes', before: editingCustomer.notes || '—', after: editCustForm.notes.trim() });
-                          }
-                          requestCustomerOtp('EDIT', editingCustomer, changes, {
-                            customer_name: editCustForm.customer_name.trim(),
-                            mobile: editCustForm.mobile.trim(),
-                            branch: editCustForm.branch.trim(),
-                            brand: editCustForm.brand.trim(),
-                            model: editCustForm.model.trim(),
-                            imei1: editCustForm.imei1.trim(),
-                            notes: editCustForm.notes.trim() || null,
-                          });
-                        }}
+                        onSubmit={submitEditCustomerForm}
                       >
                         <div className="modal-head">
                           <div>
@@ -3559,40 +3529,7 @@ export function CustomerPhonesPage() {
           <form
             className="modal"
             style={{ maxWidth: '500px' }}
-            onSubmit={(e) => {
-              e.preventDefault();
-              const changes: { field: string; before: string; after: string }[] = [];
-              if ((editingCustomer.customer_name || '') !== editCustForm.customer_name.trim()) {
-                changes.push({ field: 'Customer Name', before: editingCustomer.customer_name || '—', after: editCustForm.customer_name.trim() });
-              }
-              if ((editingCustomer.mobile || '') !== editCustForm.mobile.trim()) {
-                changes.push({ field: 'Mobile', before: editingCustomer.mobile || '—', after: editCustForm.mobile.trim() });
-              }
-              if ((editingCustomer.branch || '') !== editCustForm.branch.trim()) {
-                changes.push({ field: 'Branch', before: editingCustomer.branch || '—', after: editCustForm.branch.trim() });
-              }
-              if ((editingCustomer.brand || '') !== editCustForm.brand.trim()) {
-                changes.push({ field: 'Brand', before: editingCustomer.brand || '—', after: editCustForm.brand.trim() });
-              }
-              if ((editingCustomer.model || '') !== editCustForm.model.trim()) {
-                changes.push({ field: 'Model', before: editingCustomer.model || '—', after: editCustForm.model.trim() });
-              }
-              if ((editingCustomer.imei1 || '') !== editCustForm.imei1.trim()) {
-                changes.push({ field: 'IMEI 1', before: editingCustomer.imei1 || '—', after: editCustForm.imei1.trim() });
-              }
-              if ((editingCustomer.notes || '') !== editCustForm.notes.trim()) {
-                changes.push({ field: 'Notes', before: editingCustomer.notes || '—', after: editCustForm.notes.trim() });
-              }
-              requestCustomerOtp('EDIT', editingCustomer, changes, {
-                customer_name: editCustForm.customer_name.trim(),
-                mobile: editCustForm.mobile.trim(),
-                branch: editCustForm.branch.trim(),
-                brand: editCustForm.brand.trim(),
-                model: editCustForm.model.trim(),
-                imei1: editCustForm.imei1.trim(),
-                notes: editCustForm.notes.trim() || null,
-              });
-            }}
+            onSubmit={submitEditCustomerForm}
           >
             <div className="modal-head">
               <div>
