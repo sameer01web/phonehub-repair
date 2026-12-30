@@ -227,13 +227,29 @@ Deno.serve(async (req) => {
       const phbCode = String(body.phb_code || '—');
       if (!deviceId) return json({ error: 'Device ID is required' }, 400);
 
-      const ownerEmail = 'vcareallinone2112@gmail.com';
-      let targetEmail = ownerEmail;
-      let targetLabel = 'Owner';
+      const requestedTargetEmail = String(body.target_email || '').trim();
+      let targetLabel = actionType === 'CUSTOMER_TO_WORKSHOP' ? 'Manager' : 'Owner';
+      let targetEmail = requestedTargetEmail;
 
-      if (actionType === 'CUSTOMER_TO_OWNER') {
-        targetLabel = 'Manager';
-        targetEmail = 'vasim.shaikh2479@gmail.com';
+      if (!targetEmail) {
+        const targetRoles =
+          actionType === 'CUSTOMER_TO_WORKSHOP'
+            ? ['workshop_manager', 'manager']
+            : ['owner', 'owner_admin'];
+        const { data: roleProfiles } = await admin
+          .from('profiles')
+          .select('email, role, is_active')
+          .in('role', targetRoles)
+          .neq('is_active', false)
+          .limit(5);
+        const found = (roleProfiles || []).find((p: any) => p.email && String(p.email).includes('@'));
+        if (found?.email) {
+          targetEmail = String(found.email).trim();
+        }
+      }
+
+      if (!targetEmail) {
+        return json({ error: `No active ${targetLabel} email found in Staff Management.` }, 400);
       }
 
       const code = Array.from(crypto.getRandomValues(new Uint32Array(1)))[0] % 1_000_000;
