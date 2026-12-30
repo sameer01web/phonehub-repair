@@ -247,8 +247,10 @@ export default function JobCardsPage() {
 
   const [submitting, setSubmitting] = useState(false);
 
-  async function loadData() {
-    setLoading(true);
+  async function loadData(silent = false) {
+    if (!silent && jobs.length === 0) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const [jobList, devList, partList, staff, openMap] = await Promise.all([
@@ -1023,7 +1025,7 @@ export default function JobCardsPage() {
           )}
 
           {/* Refresh Action Button */}
-          <button className="icon-btn jobs-refresh-btn" onClick={loadData} title="Refresh">
+          <button className="icon-btn jobs-refresh-btn" onClick={() => loadData(false)} title="Refresh">
             <RefreshCw size={15} />
           </button>
 
@@ -2335,7 +2337,7 @@ export default function JobCardsPage() {
         currentUser={user}
         initialSubModal={workbenchSubModal}
         onClose={() => setWorkbenchJobId(null)}
-        onRefresh={loadData}
+        onRefresh={() => loadData(true)}
         onSuccess={(msg) => {
           setSuccess(msg);
           setTimeout(() => setSuccess(null), 4000);

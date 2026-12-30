@@ -967,6 +967,24 @@ export default function RepairJobWorkbench({
                 }}
               >
                 <div style={{ marginLeft: "auto", display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                  {(job.status === "received" || job.status === "assigned" || job.status === "in_progress") && (
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      disabled={submitting}
+                      style={{
+                        fontSize: "12px",
+                        padding: "6px 10px",
+                        color: "#4338ca",
+                        borderColor: "#c7d2fe",
+                        background: "#eef2ff",
+                        fontWeight: 600,
+                      }}
+                      onClick={() => setSubModal("assign_tech")}
+                    >
+                      <UserCheck size={13} /> + Assign Tech
+                    </button>
+                  )}
                   {(job.status === "received" || job.status === "assigned") && (
                     <button
                       type="button"
@@ -980,22 +998,6 @@ export default function RepairJobWorkbench({
                   )}
                   {job.status === "in_progress" && (
                     <>
-                      <button
-                        type="button"
-                        className="secondary-btn"
-                        disabled={submitting}
-                        style={{
-                          fontSize: "12px",
-                          padding: "6px 10px",
-                          color: "#4338ca",
-                          borderColor: "#c7d2fe",
-                          background: "#eef2ff",
-                          fontWeight: 600,
-                        }}
-                        onClick={() => setSubModal("assign_tech")}
-                      >
-                        <UserCheck size={13} /> + Assign Tech
-                      </button>
                       <button
                         type="button"
                         className="secondary-btn"

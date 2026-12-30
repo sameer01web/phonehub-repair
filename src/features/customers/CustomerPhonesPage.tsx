@@ -307,8 +307,10 @@ export function CustomerPhonesPage() {
     setStickerModalOpen(true);
   }
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
+  const refresh = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     try {
       const fetchCustomerJobsOnly = async () => {
         if (supabase) {
@@ -986,7 +988,7 @@ export function CustomerPhonesPage() {
             minWidth="165px"
           />
 
-          <button type="button" className="icon-btn jobs-refresh-btn" onClick={refresh} title="Refresh">
+          <button type="button" className="icon-btn jobs-refresh-btn" onClick={() => refresh(false)} title="Refresh">
             <RefreshCw size={15} />
           </button>
 
@@ -3544,7 +3546,7 @@ export function CustomerPhonesPage() {
         initialSubModal={workbenchSubModal}
         onClose={() => setWorkbenchJobId(null)}
         onRefresh={async () => {
-          await refresh();
+          await refresh(true);
         }}
         onSuccess={(msg) => {
           if (workbenchJobId && msg.toLowerCase().includes('part')) {
