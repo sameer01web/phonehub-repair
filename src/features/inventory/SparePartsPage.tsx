@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   Wrench,
@@ -115,8 +115,12 @@ export default function SparePartsPage() {
 
   const [submitting, setSubmitting] = useState(false);
 
+  const hasLoadedRef = useRef(false);
+
   async function loadData() {
-    setLoading(true);
+    if (!hasLoadedRef.current) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const catRes = await fetchSupplierCategories();
@@ -176,6 +180,7 @@ export default function SparePartsPage() {
     } catch (err: any) {
       setError(err?.message || "Failed to load inventory data");
     } finally {
+      hasLoadedRef.current = true;
       setLoading(false);
     }
   }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   CheckCircle2,
@@ -159,8 +159,12 @@ export default function QualityControlPage() {
     setSearchParams(next, { replace: true });
   }
 
+  const hasLoadedRef = useRef(false);
+
   async function loadData() {
-    setLoading(true);
+    if (!hasLoadedRef.current) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const [allQc, allInsp, allDevs, allJobs] = await Promise.all([
@@ -176,6 +180,7 @@ export default function QualityControlPage() {
     } catch (err: any) {
       setError(err?.message || "Failed to load QC records");
     } finally {
+      hasLoadedRef.current = true;
       setLoading(false);
     }
   }

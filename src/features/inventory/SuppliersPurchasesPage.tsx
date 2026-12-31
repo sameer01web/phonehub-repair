@@ -405,8 +405,12 @@ export function SuppliersPurchasesPage() {
     }
   }, [searchParams, setSearchParams, activeView]);
 
+  const hasLoadedRef = useRef(false);
+
   const refresh = useCallback(async () => {
-    setLoading(true);
+    if (!hasLoadedRef.current) {
+      setLoading(true);
+    }
     try {
       const [
         supData,
@@ -458,6 +462,7 @@ export function SuppliersPurchasesPage() {
     } catch (e) {
       setError(err(e));
     } finally {
+      hasLoadedRef.current = true;
       setLoading(false);
     }
   }, []);

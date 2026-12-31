@@ -505,7 +505,7 @@ export default function JobCardsPage() {
           }.`
         );
         setTimeout(() => setSuccess(null), 4000);
-        await loadData();
+        await loadData(true);
         return;
       }
 
@@ -544,7 +544,7 @@ export default function JobCardsPage() {
       setDiagnosis("");
       setSuccess("Job card opened and handset moved to repair status.");
       setTimeout(() => setSuccess(null), 4000);
-      await loadData();
+      await loadData(true);
     } catch (err: any) {
       setError(err?.message || "Failed to create repair job card");
     } finally {
@@ -584,7 +584,7 @@ export default function JobCardsPage() {
 
       setSuccess(`Job Card updated to "${newStatus.replace(/_/g, " ")}".`);
       setTimeout(() => setSuccess(null), 4000);
-      await loadData();
+      await loadData(true);
     } catch (err: any) {
       setJobs(prevJobs);
       setError(err?.message || "Failed to update job card status");
@@ -610,7 +610,7 @@ export default function JobCardsPage() {
       }
       setSuccess(`Job #${job.job_number} marked Completed.`);
       setTimeout(() => setSuccess(null), 4000);
-      await loadData();
+      await loadData(true);
     } catch (err: any) {
       setError(err?.message || "Failed to complete handset");
     }

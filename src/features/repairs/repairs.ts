@@ -297,12 +297,31 @@ export async function updateDevice(id: string, updates: Partial<Device>): Promis
     payload.notes = combinedNotes || null;
   }
 
-  const { data, error } = await supabase
+  if (updates.color !== undefined) payload.color = updates.color;
+  if (updates.storage_capacity !== undefined) payload.storage_capacity = updates.storage_capacity;
+  if (updates.initial_issue !== undefined) payload.initial_issue = updates.initial_issue || null;
+
+  let { data, error } = await supabase
     .from("devices")
     .update(payload)
     .eq("id", id)
     .select()
     .single();
+
+  if (error && /column .* of 'devices' in the schema cache/i.test(error.message || "")) {
+    const fallbackPayload = { ...payload };
+    delete fallbackPayload.color;
+    delete fallbackPayload.storage_capacity;
+    delete fallbackPayload.initial_issue;
+    const retry = await supabase
+      .from("devices")
+      .update(fallbackPayload)
+      .eq("id", id)
+      .select()
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error) throw error;
 

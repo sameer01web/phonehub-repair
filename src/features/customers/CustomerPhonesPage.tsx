@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   PHONE_CATALOG,
@@ -307,8 +307,10 @@ export function CustomerPhonesPage() {
     setStickerModalOpen(true);
   }
 
+  const hasLoadedRef = useRef(false);
+
   const refresh = useCallback(async (silent = false) => {
-    if (!silent) {
+    if (!silent && !hasLoadedRef.current) {
       setLoading(true);
     }
     try {
@@ -351,6 +353,7 @@ export function CustomerPhonesPage() {
       setError(err(e));
       return [] as AnyRow[];
     } finally {
+      hasLoadedRef.current = true;
       setLoading(false);
     }
   }, []);

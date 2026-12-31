@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   Users,
@@ -215,8 +215,12 @@ export default function StaffPage() {
     }
   }
 
+  const hasLoadedRef = useRef(false);
+
   async function loadData() {
-    setLoading(true);
+    if (!hasLoadedRef.current) {
+      setLoading(true);
+    }
     try {
       const [staffList, jobList] = await Promise.all([
         getStaffProfiles(),
@@ -227,6 +231,7 @@ export default function StaffPage() {
     } catch (err) {
       console.warn("Could not load staff data:", err);
     } finally {
+      hasLoadedRef.current = true;
       setLoading(false);
     }
   }

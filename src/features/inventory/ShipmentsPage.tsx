@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Package, Plus, Search, RefreshCw, Calendar, Truck, ArrowRight, Smartphone, Edit2, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { getShipments, createShipment, updateShipment, deleteShipment, getDevices } from "@/features/repairs/repairs";
@@ -28,14 +28,19 @@ export default function ShipmentsPage() {
   const [selectedShipment, setSelectedShipment] = useState<Shipment | null>(null);
   const [shipmentDevices, setShipmentDevices] = useState<Device[]>([]);
 
+  const hasLoadedRef = useRef(false);
+
   async function loadShipments() {
-    setLoading(true);
+    if (!hasLoadedRef.current) {
+      setLoading(true);
+    }
     setError(null);
     try {
       setShipments(await getShipments());
     } catch (err: any) {
       setError(err?.message || "Failed to load shipments");
     } finally {
+      hasLoadedRef.current = true;
       setLoading(false);
     }
   }

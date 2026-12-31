@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   BarChart3,
   RefreshCw,
@@ -200,8 +200,12 @@ export default function ReportsPage() {
     setExpandedTechParts((prev) => ({ ...prev, [techId]: !prev[techId] }));
   }
 
+  const hasLoadedRef = useRef(false);
+
   async function loadReportData() {
-    setLoading(true);
+    if (!hasLoadedRef.current) {
+      setLoading(true);
+    }
     try {
       const [p, b, d, j, q, l, s] = await Promise.all([
         getSpareParts(),
@@ -269,6 +273,7 @@ export default function ReportsPage() {
     } catch (err) {
       console.warn("Could not load reports data:", err);
     } finally {
+      hasLoadedRef.current = true;
       setLoading(false);
     }
   }

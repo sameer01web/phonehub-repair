@@ -265,8 +265,12 @@ export function HandoversPage() {
   const [form, setForm] = useState<AnyRow>({});
   const [selected, setSelected] = useState<AnyRow | null>(null);
 
-  const refresh = useCallback(async () => {
-    setLoading(true);
+  const hasLoadedRef = useRef(false);
+
+  const refresh = useCallback(async (silent = false) => {
+    if (!silent && !hasLoadedRef.current) {
+      setLoading(true);
+    }
     try {
       const [hData, jData, pData, shopCtx] = await Promise.all([
         rows('handovers', 500),
@@ -288,6 +292,7 @@ export function HandoversPage() {
     } catch (e) {
       setError(err(e));
     } finally {
+      hasLoadedRef.current = true;
       setLoading(false);
     }
   }, []);

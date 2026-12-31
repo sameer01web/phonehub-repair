@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   Smartphone,
@@ -420,8 +420,12 @@ export default function DevicesPage() {
     return () => clearTimeout(timer);
   }, [dynamicRows, bulkShipmentId, showBulkModal, bulkMode, pendingResumeDraft, profile?.id, activeDraftId]);
 
+  const hasLoadedRef = useRef(false);
+
   async function loadData() {
-    setLoading(true);
+    if (!hasLoadedRef.current) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const [devList, shipList, jobList, qcList, staffList, openMap] = await Promise.all([
@@ -441,6 +445,7 @@ export default function DevicesPage() {
     } catch (err: any) {
       setError(err?.message || "Failed to load devices");
     } finally {
+      hasLoadedRef.current = true;
       setLoading(false);
     }
   }
