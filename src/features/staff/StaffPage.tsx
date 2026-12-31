@@ -47,6 +47,11 @@ const SPECIALIZATIONS = [
   "Network & Hardware Specialist",
 ];
 
+function isAdminOrManagerRole(role?: string | null): boolean {
+  const r = String(role || "").toLowerCase();
+  return r === "owner" || r === "workshop_manager" || r === "manager" || r === "manager_team";
+}
+
 export default function StaffPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, role: currentRole } = useAuth();
@@ -57,7 +62,7 @@ export default function StaffPage() {
 
   const filteredStaff = useMemo(() => {
     if (roleFilter === "admin") {
-      return staff.filter((s) => s.role === "owner" || s.role === "workshop_manager" || s.role === "manager_team");
+      return staff.filter((s) => isAdminOrManagerRole(s.role));
     }
     if (roleFilter === "technician") {
       return staff.filter((s) => s.role === "technician");
@@ -420,7 +425,7 @@ export default function StaffPage() {
         >
           <div className="stat-icon Blue"><Shield size={18} /></div>
           <div className="stat-label">Admins & Owners</div>
-          <div className="stat-value">{staff.filter((s) => s.role === "owner" || s.role === "workshop_manager").length}</div>
+          <div className="stat-value">{staff.filter((s) => isAdminOrManagerRole(s.role)).length}</div>
           <div className="stat-foot">Full administrative controls</div>
         </div>
 
@@ -519,7 +524,8 @@ export default function StaffPage() {
                 </tr>
               ) : (
                 filteredStaff.map((member) => {
-                  const roleConfig = ROLES.find((r) => r.value === member.role) || {
+                  const normalizedRole = member.role === "manager" ? "workshop_manager" : member.role;
+                  const roleConfig = ROLES.find((r) => r.value === normalizedRole) || {
                     label: member.role,
                     color: "#64748b",
                     bg: "#f1f5f9",
