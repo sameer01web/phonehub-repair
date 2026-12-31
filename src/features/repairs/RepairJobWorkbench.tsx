@@ -2026,9 +2026,6 @@ export default function RepairJobWorkbench({
                   <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
                     Consumables Used
                   </div>
-                  <div style={{ fontSize: "11px", color: "#64748b" }}>
-                    Repair ke dauran jitna material use hua, utna quantity select karein (auto-saves to stock).
-                  </div>
                 </div>
                 {totalConsumablesCost > 0 && (
                   <span
