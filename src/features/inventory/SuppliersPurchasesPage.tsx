@@ -116,7 +116,7 @@ const STATES_LIST = [
 const emptyLineItem = (): PurchaseLineItemInput => ({
   part_id: '',
   quantity: 1,
-  unit_price: 0,
+  unit_price: '' as unknown as number,
   batch_code: '',
   serial_number: '',
   part_condition: 'New Original',
@@ -848,7 +848,19 @@ export function SuppliersPurchasesPage() {
       setError('Select a supplier.');
       return;
     }
-    if (purchaseItemsDraft.some((it) => !it.part_id || Number(it.quantity) <= 0 || Number(it.unit_price) < 0)) {
+    const isInHouseSupplier = Boolean(
+      String(selectedSupplierForPurchase?.name || selectedSupplierForPurchase?.supplier_name || '')
+        .toLowerCase()
+        .match(/in-house|pulled/)
+    );
+    if (
+      purchaseItemsDraft.some(
+        (it) =>
+          !it.part_id ||
+          Number(it.quantity) <= 0 ||
+          (!isInHouseSupplier && (String(it.unit_price ?? '') === '' || Number(it.unit_price) < 0))
+      )
+    ) {
       setError('Each part line must have a valid Part, Quantity (> 0), and Unit Price (>= 0).');
       return;
     }
@@ -2515,7 +2527,7 @@ export function SuppliersPurchasesPage() {
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                       <span style={{ fontSize: 11.5, fontWeight: 700, color: '#0176d3' }}>
-                        Item #{idx + 1} · Subtotal: ₹{(Math.max(0, item.quantity) * Math.max(0, item.unit_price)).toLocaleString('en-IN')}
+                        Item #{idx + 1} · Subtotal: ₹{(Math.max(0, Number(item.quantity) || 0) * Math.max(0, Number(item.unit_price) || 0)).toLocaleString('en-IN')}
                       </span>
                       {purchaseItemsDraft.length > 1 && (
                         <button
@@ -2582,12 +2594,28 @@ export function SuppliersPurchasesPage() {
                               min="0"
                               step="0.01"
                               required
-                              value={item.unit_price}
-                              onChange={(e) =>
-                                setPurchaseItemsDraft((prev) =>
-                                  prev.map((row, i) => (i === idx ? { ...row, unit_price: Number(e.target.value) } : row))
-                                )
+                              placeholder="Enter unit price"
+                              value={
+                                item.unit_price === undefined ||
+                                item.unit_price === null ||
+                                (item.unit_price as unknown as string) === ''
+                                  ? ''
+                                  : item.unit_price
                               }
+                              onWheel={(e) => e.currentTarget.blur()}
+                              onChange={(e) => {
+                                const rawVal = e.target.value;
+                                setPurchaseItemsDraft((prev) =>
+                                  prev.map((row, i) =>
+                                    i === idx
+                                      ? {
+                                          ...row,
+                                          unit_price: rawVal === '' ? ('' as unknown as number) : Number(rawVal),
+                                        }
+                                      : row
+                                  )
+                                );
+                              }}
                             />
                           </label>
                           <label className="field">

@@ -325,3 +325,5 @@ $$;
 
 revoke all on function public.set_job_consumable_qty(uuid, uuid, integer) from public;
 grant execute on function public.set_job_consumable_qty(uuid, uuid, integer) to authenticated;
+
+notify pgrst, 'reload schema';

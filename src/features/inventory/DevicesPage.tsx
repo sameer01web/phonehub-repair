@@ -3312,13 +3312,13 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
       {/* MODAL: DEVICE 360° LIFECYCLE VIEW */}
       {active360Device && (
         <div className="modal-backdrop">
-          <div className="modal" style={{ maxWidth: "720px", width: "95%" }}>
-            <div className="modal-head">
+          <div className="modal" style={{ maxWidth: "1100px", width: "96vw", maxHeight: "94vh", padding: "16px 22px" }}>
+            <div className="modal-head" style={{ marginBottom: "12px" }}>
               <div>
                 <span className="tag" style={{ background: "#edf5fc", color: "#0176d3", fontWeight: 700 }}>
                   Device 360° Source of Truth
                 </span>
-                <h2 style={{ marginTop: "6px" }}>
+                <h2 style={{ marginTop: "4px" }}>
                   {active360Device.brand} {active360Device.model}
                 </h2>
                 <p>
@@ -3337,13 +3337,13 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                   <div
                     style={{
                       display: "grid",
-                      gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+                      gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
                       gap: "10px",
                       background: "#f8fafc",
-                      padding: "14px",
+                      padding: "11px 14px",
                       borderRadius: "8px",
                       border: "1px solid #e7edf5",
-                      marginBottom: "16px",
+                      marginBottom: "12px",
                     }}
                   >
                     <div>
@@ -3370,7 +3370,7 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                 )}
 
                 {/* Handset Hardware Condition & Intake Checklist Status */}
-                <div style={{ background: "#f8fafc", padding: "12px 14px", borderRadius: "8px", border: "1px solid #e2e8f0", marginBottom: "16px" }}>
+                <div style={{ background: "#f8fafc", padding: "10px 14px", borderRadius: "8px", border: "1px solid #e2e8f0", marginBottom: "12px" }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px", flexWrap: "wrap", gap: "6px" }}>
                     <span className="checklist-section-title" style={{ margin: 0 }}>
                       <ShieldCheck size={14} /> Hardware Health & Diagnostics Overview
@@ -3416,13 +3416,13 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                 </div>
 
                 {/* Timeline Events Feed */}
-                <h4 style={{ fontSize: "13px", fontWeight: 700, color: "#152b49", marginBottom: "10px" }}>
+                <h4 style={{ fontSize: "13px", fontWeight: 700, color: "#152b49", marginBottom: "8px" }}>
                   Lifecycle Activity Timeline
                 </h4>
                 {timeline.length === 0 ? (
                   <div className="empty">No timeline milestones recorded yet for this device.</div>
                 ) : (
-                  <div style={{ display: "grid", gap: "8px", maxHeight: "280px", overflowY: "auto" }}>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "8px", maxHeight: "340px", overflowY: "auto" }}>
                     {timeline.map((evt) => (
                       <div
                         key={evt.id}

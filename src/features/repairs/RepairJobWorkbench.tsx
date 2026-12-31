@@ -954,10 +954,10 @@ export default function RepairJobWorkbench({
         <div
           className="modal"
           style={{
-            maxWidth: "1120px",
+            maxWidth: "1260px",
             width: "96vw",
             maxHeight: "95vh",
-            padding: "14px 20px",
+            padding: "12px 18px",
             display: "flex",
             flexDirection: "column",
           }}
@@ -1855,14 +1855,23 @@ export default function RepairJobWorkbench({
               )}
             </div>
 
-            {/* Spare Parts Issued via FIFO */}
-            <div style={{ marginBottom: "16px" }}>
+            {/* Spare Parts Issued & Consumables Used (Side-by-side on desktop to avoid scrolling) */}
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(380px, 1fr))",
+                gap: "10px",
+                marginBottom: "8px",
+                alignItems: "start",
+              }}
+            >
+            <div style={{ minWidth: 0 }}>
               <div
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "center",
-                  marginBottom: "8px",
+                  marginBottom: "6px",
                 }}
               >
                 <div
@@ -1998,9 +2007,9 @@ export default function RepairJobWorkbench({
               style={{
                 border: "1px solid #e7edf5",
                 borderRadius: "10px",
-                padding: "12px 14px",
+                padding: "10px 12px",
                 background: "#ffffff",
-                marginBottom: "10px",
+                minWidth: 0,
               }}
             >
               <div
@@ -2043,7 +2052,13 @@ export default function RepairJobWorkbench({
                   No Gasket / Tigon / Consumables in catalog yet. Add them via Purchase Entry under Gasket, Tigon, or Consumables category.
                 </div>
               ) : (
-                <div style={{ display: "grid", gap: "8px" }}>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))",
+                    gap: "8px",
+                  }}
+                >
                   {consumablesCatalog.map((item) => {
                     const entry = jobConsumables.find((x) => x.part_id === item.id);
                     const savedQty = Number(entry?.quantity || 0);
@@ -2114,43 +2129,82 @@ export default function RepairJobWorkbench({
                           </div>
                         </button>
 
-                        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
-                          <span style={{ fontSize: "12px", color: "#64748b", fontWeight: 500 }}>
-                            Qty
-                          </span>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={draftStr}
-                            disabled={isClosed || isSaving}
-                            onChange={(e) => handleConsumableInputChange(item, e.target.value)}
-                            onBlur={() => handleConsumableInputBlur(item)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                handleConsumableInputBlur(item);
-                              }
-                            }}
-                            aria-label={`${item.name} quantity`}
+                        <div
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "4px",
+                            padding: "2px",
+                            borderRadius: "999px",
+                            border: isChecked ? "1.5px solid #0f172a" : "1px solid #cbd5e1",
+                            background: "#ffffff",
+                            flexShrink: 0,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            disabled={isClosed || isSaving || savedQty <= 0}
+                            onClick={() => void commitConsumableQty(item, Math.max(0, savedQty - 1))}
+                            aria-label={`Decrease ${item.name} quantity`}
                             style={{
-                              width: "64px",
-                              height: "34px",
-                              textAlign: "center",
+                              width: "28px",
+                              height: "28px",
                               borderRadius: "999px",
-                              border: isChecked ? "1.5px solid #0f172a" : "1px solid #cbd5e1",
-                              background: "#ffffff",
-                              fontSize: "13px",
-                              fontWeight: 600,
-                              color: isChecked ? "#0f172a" : "#94a3b8",
-                              outline: "none",
+                              border: "none",
+                              background: savedQty > 0 ? "#f1f5f9" : "transparent",
+                              color: savedQty > 0 ? "#0f172a" : "#cbd5e1",
+                              fontSize: "15px",
+                              fontWeight: 700,
+                              cursor: isClosed || isSaving || savedQty <= 0 ? "not-allowed" : "pointer",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              lineHeight: 1,
                             }}
-                          />
+                          >
+                            −
+                          </button>
+                          <span
+                            style={{
+                              minWidth: "24px",
+                              textAlign: "center",
+                              fontSize: "13px",
+                              fontWeight: 700,
+                              color: isChecked ? "#0f172a" : "#94a3b8",
+                            }}
+                          >
+                            {savedQty}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isClosed || isSaving || item.stock_qty <= 0}
+                            onClick={() => void commitConsumableQty(item, savedQty + 1)}
+                            aria-label={`Increase ${item.name} quantity`}
+                            style={{
+                              width: "28px",
+                              height: "28px",
+                              borderRadius: "999px",
+                              border: "none",
+                              background: item.stock_qty > 0 ? "#0f172a" : "#e2e8f0",
+                              color: item.stock_qty > 0 ? "#ffffff" : "#94a3b8",
+                              fontSize: "15px",
+                              fontWeight: 700,
+                              cursor: isClosed || isSaving || item.stock_qty <= 0 ? "not-allowed" : "pointer",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              lineHeight: 1,
+                            }}
+                          >
+                            +
+                          </button>
                         </div>
                       </div>
                     );
                   })}
                 </div>
               )}
+            </div>
             </div>
 
             {/* TOTAL REPAIR COST ROLLUP (Moved below Spare Parts Used) */}
@@ -2458,6 +2512,39 @@ export default function RepairJobWorkbench({
                       Allocates FIFO unit cost to Job #{job.job_number} and
                       decrements stock in real-time.
                     </p>
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        flexWrap: "wrap",
+                        marginTop: "6px",
+                      }}
+                    >
+                      <span style={{ fontSize: "11px", fontWeight: 700, color: "#475569" }}>
+                        Reported Issue:
+                      </span>
+                      {(job.complaint || "No issue recorded")
+                        .split(",")
+                        .map((s) => s.trim())
+                        .filter(Boolean)
+                        .map((issueItem) => (
+                          <span
+                            key={issueItem}
+                            style={{
+                              fontSize: "11px",
+                              fontWeight: 700,
+                              color: "#b42318",
+                              background: "#fef2f2",
+                              border: "1px solid #fecaca",
+                              borderRadius: "999px",
+                              padding: "2px 9px",
+                            }}
+                          >
+                            {issueItem}
+                          </span>
+                        ))}
+                    </div>
                   </div>
                   <button
                     type="button"
