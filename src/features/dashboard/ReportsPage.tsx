@@ -25,11 +25,15 @@ import {
   FileText,
   Tag,
   DollarSign,
+  Camera,
+  ScanBarcode,
+  X,
 } from "lucide-react";
 import { getSpareParts, getInventoryBatches, getStockLedger } from "@/features/inventory/inventory";
 import { useAuth, canViewPhoneFinancials } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
 import CustomSelect from "@/components/CustomSelect";
+import CameraImeiScanner from "@/components/CameraImeiScanner";
 import {
   getDevices,
   getJobCards,
@@ -189,6 +193,8 @@ export default function ReportsPage() {
   const [customEnd, setCustomEnd] = useState("");
   const [selectedTechId, setSelectedTechId] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [costSearchQuery, setCostSearchQuery] = useState("");
+  const [costScannerOpen, setCostScannerOpen] = useState(false);
   const [expandedJobRows, setExpandedJobRows] = useState<Record<string, boolean>>({});
   const [expandedTechParts, setExpandedTechParts] = useState<Record<string, boolean>>({});
 
@@ -318,6 +324,31 @@ export default function ReportsPage() {
       return true; // 'all'
     });
   }, [jobs, dateRange, customStart, customEnd]);
+
+  const costJobsFiltered = useMemo(() => {
+    const q = costSearchQuery.trim().toLowerCase();
+    if (!q) return filteredJobsByDate;
+    return filteredJobsByDate.filter((job) => {
+      const devMeta = getJobTargetDisplay(job);
+      const linkedDevice = devices.find((d) => d.id === job.device_id);
+      const barcode = String(job.device?.barcode_code || linkedDevice?.barcode_code || "").toLowerCase();
+      const jobNum = String(job.job_number || `JOB-${job.id.slice(0, 6)}`).toLowerCase();
+      const title = devMeta.title.toLowerCase();
+      const imei = String(devMeta.imei || "").toLowerCase();
+      const custCode = String(devMeta.jobCode || "").toLowerCase();
+      const issue = String(job.complaint || job.diagnosis || "").toLowerCase();
+      const status = String(job.status || "").toLowerCase();
+      return (
+        jobNum.includes(q) ||
+        title.includes(q) ||
+        imei.includes(q) ||
+        barcode.includes(q) ||
+        custCode.includes(q) ||
+        issue.includes(q) ||
+        status.includes(q)
+      );
+    });
+  }, [filteredJobsByDate, costSearchQuery, devices]);
 
   // Filter jobs by technician & search
   const visibleJobs = useMemo(() => {
@@ -2881,12 +2912,95 @@ export default function ReportsPage() {
         {/* Phone-Wise Repair Cost Breakdown (Owner / Workshop Manager / Inventory only) */}
         {showFinancials && (
         <section className="panel" style={{ marginTop: "20px", minWidth: 0 }}>
-          <div className="section-head">
+          <div className="section-head" style={{ flexWrap: "wrap", gap: "12px" }}>
             <div>
               <h2>Phone-Wise Repair &amp; Actual Landing Cost Breakdown</h2>
               <p>Granular cost audit: Phone Purchase Cost + Parts Cost + Tech Incentive + Labor = Actual Total Cost</p>
             </div>
-            <DollarSign size={19} className="muted" />
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <div
+                style={{
+                  position: "relative",
+                  display: "flex",
+                  alignItems: "center",
+                  minWidth: "280px",
+                  maxWidth: "360px",
+                }}
+              >
+                <ScanBarcode
+                  size={15}
+                  style={{
+                    position: "absolute",
+                    left: "10px",
+                    color: "#673de6",
+                    pointerEvents: "none",
+                  }}
+                />
+                <input
+                  type="text"
+                  value={costSearchQuery}
+                  onChange={(e) => setCostSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                    }
+                  }}
+                  placeholder="Search / Scan Barcode, IMEI, Job #..."
+                  aria-label="Search or scan barcode for phone cost"
+                  style={{
+                    width: "100%",
+                    height: "36px",
+                    paddingLeft: "32px",
+                    paddingRight: costSearchQuery ? "32px" : "10px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    fontSize: "12.5px",
+                    color: "#1e293b",
+                    outline: "none",
+                  }}
+                />
+                {costSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setCostSearchQuery("")}
+                    title="Clear search"
+                    style={{
+                      position: "absolute",
+                      right: "6px",
+                      background: "transparent",
+                      border: "none",
+                      color: "#64748b",
+                      cursor: "pointer",
+                      padding: "4px",
+                      display: "flex",
+                      alignItems: "center",
+                    }}
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setCostScannerOpen(true)}
+                title="Scan Barcode or IMEI with Camera"
+                style={{
+                  height: "36px",
+                  padding: "0 11px",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                }}
+              >
+                <Camera size={14} />
+                <span>Scan</span>
+              </button>
+              <DollarSign size={19} className="muted" />
+            </div>
           </div>
 
           <div className="table-wrap desktop-reports-table" style={{ marginTop: "12px" }}>
@@ -2906,14 +3020,16 @@ export default function ReportsPage() {
                 </tr>
               </thead>
               <tbody>
-                {filteredJobsByDate.length === 0 ? (
+                {costJobsFiltered.length === 0 ? (
                   <tr>
                     <td colSpan={10} style={{ textAlign: "center", color: "#64748b", padding: "24px" }}>
-                      No repair jobs recorded for this period.
+                      {costSearchQuery.trim()
+                        ? `No phone cost records matching "${costSearchQuery.trim()}".`
+                        : "No repair jobs recorded for this period."}
                     </td>
                   </tr>
                 ) : (
-                  filteredJobsByDate.map((job) => {
+                  costJobsFiltered.map((job) => {
                     const devMeta = getJobTargetDisplay(job);
                     const phoneCost = Number(
                       job.device?.purchase_cost ??
@@ -3012,10 +3128,14 @@ export default function ReportsPage() {
           </div>
 
           <div className="mobile-only" style={{ display: "grid", gap: "8px", marginTop: "12px" }}>
-            {filteredJobsByDate.length === 0 ? (
-              <div className="empty" style={{ padding: "14px" }}>No repair jobs recorded for this period.</div>
+            {costJobsFiltered.length === 0 ? (
+              <div className="empty" style={{ padding: "14px" }}>
+                {costSearchQuery.trim()
+                  ? `No phone cost records matching "${costSearchQuery.trim()}".`
+                  : "No repair jobs recorded for this period."}
+              </div>
             ) : (
-              filteredJobsByDate.map((job) => {
+              costJobsFiltered.map((job) => {
                 const devMeta = getJobTargetDisplay(job);
                 const phoneCost = Number(
                   job.device?.purchase_cost ??
@@ -3499,6 +3619,17 @@ export default function ReportsPage() {
           </section>
         </div>
       )}
+
+      <CameraImeiScanner
+        isOpen={costScannerOpen}
+        onClose={() => setCostScannerOpen(false)}
+        onScan={(scanned) => {
+          setCostSearchQuery(scanned.trim());
+          setCostScannerOpen(false);
+        }}
+        title="Scan Phone Barcode / IMEI"
+        subtitle="Scan phone sticker barcode (PHB-xxxx / CUST-xxxx) or IMEI to view landing cost"
+      />
     </>
   );
 }
