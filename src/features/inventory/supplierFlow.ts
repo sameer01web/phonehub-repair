@@ -16,8 +16,16 @@ export const DEFAULT_SUPPLIER_CATEGORIES = [
   'Earpiece',
   'Microphone',
   'Face ID Parts',
+  'Gasket',
+  'Tigon',
+  'Consumables',
   'Other',
 ] as const;
+
+export function isConsumableCategory(category?: string | null): boolean {
+  const c = String(category || '').trim().toLowerCase();
+  return c === 'gasket' || c === 'tigon' || c === 'consumables' || c === 'consumable';
+}
 
 export const PART_CONDITIONS = [
   'New Original',
@@ -864,4 +872,120 @@ export async function lookupPartByBarcode(rawCode: string): Promise<PartTraceabi
     replacements,
     transactions: txRes,
   };
+}
+
+// ==============================================================================
+// CONSUMABLES INVENTORY HELPERS (Gasket / Tigon / Consumables + FIFO RPC)
+// ==============================================================================
+
+export interface ConsumableCatalogItem {
+  id: string;
+  part_code: string;
+  name: string;
+  category: string;
+  stock_qty: number;
+  unit_cost: number;
+}
+
+export interface JobConsumableEntry {
+  id: string;
+  job_card_id: string;
+  part_id: string;
+  quantity: number;
+  unit_cost: number;
+  total_cost: number;
+  part_name?: string;
+  category?: string;
+  part_code?: string;
+}
+
+export async function fetchConsumablesCatalog(): Promise<ConsumableCatalogItem[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('parts')
+    .select('id, part_code, name, category, stock_qty, unit_cost')
+    .order('name', { ascending: true });
+  if (error) throw new Error(err(error));
+  return (data || [])
+    .filter((p: AnyRow) => isConsumableCategory(p.category))
+    .map((p: AnyRow) => ({
+      id: p.id,
+      part_code: p.part_code || '',
+      name: p.name || 'Consumable',
+      category: p.category || 'Consumables',
+      stock_qty: Number(p.stock_qty || 0),
+      unit_cost: Number(p.unit_cost || 0),
+    }));
+}
+
+export async function getJobConsumables(jobCardId: string): Promise<JobConsumableEntry[]> {
+  if (!supabase || !jobCardId) return [];
+  const { data, error } = await supabase
+    .from('job_consumables')
+    .select('id, job_card_id, part_id, quantity, unit_cost, total_cost, parts(name, category, part_code)')
+    .eq('job_card_id', jobCardId)
+    .order('created_at', { ascending: true });
+  if (error) {
+    // Non-fatal if migration not yet run
+    return [];
+  }
+  return (data || []).map((row: AnyRow) => {
+    const p = Array.isArray(row.parts) ? row.parts[0] : row.parts;
+    return {
+      id: row.id,
+      job_card_id: row.job_card_id,
+      part_id: row.part_id,
+      quantity: Number(row.quantity || 0),
+      unit_cost: Number(row.unit_cost || 0),
+      total_cost: Number(row.total_cost || 0),
+      part_name: p?.name || '',
+      category: p?.category || '',
+      part_code: p?.part_code || '',
+    };
+  });
+}
+
+export async function getAllJobConsumables(): Promise<JobConsumableEntry[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('job_consumables')
+    .select('id, job_card_id, part_id, quantity, unit_cost, total_cost, parts(name, category, part_code)')
+    .gt('quantity', 0)
+    .limit(5000);
+  if (error) return [];
+  return (data || []).map((row: AnyRow) => {
+    const p = Array.isArray(row.parts) ? row.parts[0] : row.parts;
+    return {
+      id: row.id,
+      job_card_id: row.job_card_id,
+      part_id: row.part_id,
+      quantity: Number(row.quantity || 0),
+      unit_cost: Number(row.unit_cost || 0),
+      total_cost: Number(row.total_cost || 0),
+      part_name: p?.name || '',
+      category: p?.category || '',
+      part_code: p?.part_code || '',
+    };
+  });
+}
+
+export async function setJobConsumableQty(
+  jobCardId: string,
+  partId: string,
+  newQty: number
+): Promise<{
+  id: string;
+  job_card_id: string;
+  part_id: string;
+  quantity: number;
+  unit_cost: number;
+  total_cost: number;
+  stock_qty: number;
+}> {
+  const safeQty = Math.max(0, Math.floor(Number(newQty || 0)));
+  return rpc('set_job_consumable_qty', {
+    p_job_card_id: jobCardId,
+    p_part_id: partId,
+    p_new_qty: safeQty,
+  });
 }

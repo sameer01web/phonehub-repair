@@ -27,7 +27,15 @@ import {
   type TechReworkLog,
 } from "@/features/repairs/repairs";
 import { issueSparePartFifo, removeIssuedSparePart } from "@/features/inventory/inventory";
-import { lookupPartByBarcode } from "@/features/inventory/supplierFlow";
+import {
+  fetchConsumablesCatalog,
+  getJobConsumables,
+  isConsumableCategory,
+  lookupPartByBarcode,
+  setJobConsumableQty,
+  type ConsumableCatalogItem,
+  type JobConsumableEntry,
+} from "@/features/inventory/supplierFlow";
 import CameraImeiScanner from "@/components/CameraImeiScanner";
 import IssueMultiSelect from "@/features/repairs/IssueMultiSelect";
 import { WORKSHOP_DEFECT_LABELS, parseDefectParts } from "@/features/repairs/defects";
@@ -261,6 +269,12 @@ export default function RepairJobWorkbench({
   const [partScanLoading, setPartScanLoading] = useState(false);
   const [partCameraOpen, setPartCameraOpen] = useState(false);
   const [queuedParts, setQueuedParts] = useState<Array<{ part: Part; qty: number }>>([]);
+  const [consumablesCatalog, setConsumablesCatalog] = useState<ConsumableCatalogItem[]>([]);
+  const [jobConsumables, setJobConsumables] = useState<JobConsumableEntry[]>([]);
+  const [consumableDraftQty, setConsumableDraftQty] = useState<Record<string, string>>({});
+  const [loadingConsumables, setLoadingConsumables] = useState(false);
+  const [savingConsumableId, setSavingConsumableId] = useState<string | null>(null);
+  const consumableTimersRef = useRef<Record<string, number>>({});
   const [confirmRemoveTech, setConfirmRemoveTech] = useState<{
     id: string;
     techName: string;
@@ -333,21 +347,119 @@ export default function RepairJobWorkbench({
 
     let active = true;
     setLoadingParts(true);
-    getJobIssuedParts(job.id)
-      .then((list) => {
-        if (active) setViewIssuedParts(list);
-      })
-      .catch(() => {
-        if (active) setViewIssuedParts([]);
+    setLoadingConsumables(true);
+    Promise.all([
+      getJobIssuedParts(job.id).catch(() => [] as StockLedgerEntry[]),
+      fetchConsumablesCatalog().catch(() => [] as ConsumableCatalogItem[]),
+      getJobConsumables(job.id).catch(() => [] as JobConsumableEntry[]),
+    ])
+      .then(([issuedList, catList, jcList]) => {
+        if (!active) return;
+        setViewIssuedParts(issuedList);
+        setConsumablesCatalog(catList);
+        setJobConsumables(jcList);
+        const drafts: Record<string, string> = {};
+        for (const c of catList) {
+          const found = jcList.find((x) => x.part_id === c.id);
+          drafts[c.id] = String(found ? found.quantity : 0);
+        }
+        setConsumableDraftQty(drafts);
       })
       .finally(() => {
-        if (active) setLoadingParts(false);
+        if (active) {
+          setLoadingParts(false);
+          setLoadingConsumables(false);
+        }
       });
 
     return () => {
       active = false;
+      Object.values(consumableTimersRef.current).forEach((t) => window.clearTimeout(t));
+      consumableTimersRef.current = {};
     };
   }, [job?.id]);
+
+  async function commitConsumableQty(item: ConsumableCatalogItem, nextQty: number) {
+    if (!job) return;
+    const safeQty = Math.max(0, Math.floor(Number.isFinite(nextQty) ? nextQty : 0));
+    const currentSaved = jobConsumables.find((x) => x.part_id === item.id)?.quantity ?? 0;
+    if (safeQty === currentSaved) {
+      setConsumableDraftQty((prev) => ({ ...prev, [item.id]: String(currentSaved) }));
+      return;
+    }
+
+    setSavingConsumableId(item.id);
+    setLocalError(null);
+    try {
+      const res = await setJobConsumableQty(job.id, item.id, safeQty);
+      setConsumablesCatalog((prev) =>
+        prev.map((c) => (c.id === item.id ? { ...c, stock_qty: Number(res.stock_qty ?? c.stock_qty) } : c))
+      );
+      setJobConsumables((prev) => {
+        const exists = prev.some((x) => x.part_id === item.id);
+        const updatedEntry: JobConsumableEntry = {
+          id: res.id,
+          job_card_id: res.job_card_id,
+          part_id: res.part_id,
+          quantity: Number(res.quantity || 0),
+          unit_cost: Number(res.unit_cost || 0),
+          total_cost: Number(res.total_cost || 0),
+          part_name: item.name,
+          category: item.category,
+          part_code: item.part_code,
+        };
+        return exists
+          ? prev.map((x) => (x.part_id === item.id ? updatedEntry : x))
+          : [...prev, updatedEntry];
+      });
+      setConsumableDraftQty((prev) => ({ ...prev, [item.id]: String(res.quantity ?? safeQty) }));
+      await onRefresh();
+    } catch (err: any) {
+      const msg = err?.message || `Failed to update ${item.name} quantity`;
+      setLocalError(msg);
+      onError?.(msg);
+      setConsumableDraftQty((prev) => ({ ...prev, [item.id]: String(currentSaved) }));
+    } finally {
+      setSavingConsumableId((curr) => (curr === item.id ? null : curr));
+    }
+  }
+
+  function handleConsumableCheckbox(item: ConsumableCatalogItem) {
+    if (isClosed || savingConsumableId === item.id) return;
+    if (consumableTimersRef.current[item.id]) {
+      window.clearTimeout(consumableTimersRef.current[item.id]);
+      delete consumableTimersRef.current[item.id];
+    }
+    const currentSaved = jobConsumables.find((x) => x.part_id === item.id)?.quantity ?? 0;
+    const targetQty = currentSaved > 0 ? 0 : 1;
+    setConsumableDraftQty((prev) => ({ ...prev, [item.id]: String(targetQty) }));
+    void commitConsumableQty(item, targetQty);
+  }
+
+  function handleConsumableInputChange(item: ConsumableCatalogItem, raw: string) {
+    const cleaned = raw.replace(/[^0-9]/g, "");
+    setConsumableDraftQty((prev) => ({ ...prev, [item.id]: cleaned }));
+    if (consumableTimersRef.current[item.id]) {
+      window.clearTimeout(consumableTimersRef.current[item.id]);
+    }
+    if (cleaned === "") return;
+    const parsed = Math.max(0, parseInt(cleaned, 10) || 0);
+    consumableTimersRef.current[item.id] = window.setTimeout(() => {
+      delete consumableTimersRef.current[item.id];
+      void commitConsumableQty(item, parsed);
+    }, 300);
+  }
+
+  function handleConsumableInputBlur(item: ConsumableCatalogItem) {
+    if (consumableTimersRef.current[item.id]) {
+      window.clearTimeout(consumableTimersRef.current[item.id]);
+      delete consumableTimersRef.current[item.id];
+    }
+    const raw = consumableDraftQty[item.id] ?? "0";
+    const parsed = raw === "" ? 0 : Math.max(0, parseInt(raw, 10) || 0);
+    setConsumableDraftQty((prev) => ({ ...prev, [item.id]: String(parsed) }));
+    void commitConsumableQty(item, parsed);
+  }
 
   function openReturnToRepairModal() {
     const firstOtherTech =
@@ -827,8 +939,12 @@ export default function RepairJobWorkbench({
     (sum, p) => sum + Number(p.quantity || 0) * Number(p.unit_cost || 0),
     0
   );
+  const totalConsumablesCost = jobConsumables.reduce(
+    (sum, c) => sum + Number(c.total_cost || 0),
+    0
+  );
   const totalLaborCost = Number(job.actual_labor_cost || 0);
-  const grandTotalCost = totalPartsCost + totalLaborCost;
+  const grandTotalCost = totalPartsCost + totalConsumablesCost + totalLaborCost;
   const isClosed = job.status === "completed" || job.status === "cancelled";
 
   return (
@@ -1877,6 +1993,166 @@ export default function RepairJobWorkbench({
               )}
             </div>
 
+            {/* CONSUMABLES USED (Gasket / Tigon / Consumables) */}
+            <div
+              style={{
+                border: "1px solid #e7edf5",
+                borderRadius: "10px",
+                padding: "12px 14px",
+                background: "#ffffff",
+                marginBottom: "10px",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "10px",
+                  flexWrap: "wrap",
+                  marginBottom: "8px",
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
+                    Consumables Used
+                  </div>
+                  <div style={{ fontSize: "11px", color: "#64748b" }}>
+                    Repair ke dauran jitna material use hua, utna quantity select karein (auto-saves to stock).
+                  </div>
+                </div>
+                {totalConsumablesCost > 0 && (
+                  <span
+                    className="tag"
+                    style={{
+                      background: "#eef2ff",
+                      color: "#4338ca",
+                      fontWeight: 700,
+                      fontSize: "11px",
+                    }}
+                  >
+                    Consumables: ₹{totalConsumablesCost.toLocaleString("en-IN")}
+                  </span>
+                )}
+              </div>
+
+              {loadingConsumables ? (
+                <div className="empty" style={{ padding: "8px 0" }}>Loading consumables…</div>
+              ) : consumablesCatalog.length === 0 ? (
+                <div style={{ fontSize: "11.5px", color: "#64748b", padding: "6px 0" }}>
+                  No Gasket / Tigon / Consumables in catalog yet. Add them via Purchase Entry under Gasket, Tigon, or Consumables category.
+                </div>
+              ) : (
+                <div style={{ display: "grid", gap: "8px" }}>
+                  {consumablesCatalog.map((item) => {
+                    const entry = jobConsumables.find((x) => x.part_id === item.id);
+                    const savedQty = Number(entry?.quantity || 0);
+                    const isChecked = savedQty > 0;
+                    const draftStr = consumableDraftQty[item.id] ?? String(savedQty);
+                    const isSaving = savingConsumableId === item.id;
+
+                    return (
+                      <div
+                        key={item.id}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: "12px",
+                          padding: "8px 10px",
+                          borderRadius: "8px",
+                          background: isChecked ? "#f8fafc" : "#ffffff",
+                          border: isChecked ? "1px solid #cbd5e1" : "1px solid #f1f5f9",
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleConsumableCheckbox(item)}
+                          disabled={isClosed || isSaving}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "10px",
+                            background: "transparent",
+                            border: "none",
+                            padding: 0,
+                            cursor: isClosed ? "not-allowed" : "pointer",
+                            textAlign: "left",
+                            flex: 1,
+                            minWidth: 0,
+                          }}
+                        >
+                          <span
+                            style={{
+                              width: "20px",
+                              height: "20px",
+                              borderRadius: "999px",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              flexShrink: 0,
+                              background: isChecked ? "#0f172a" : "#ffffff",
+                              border: isChecked ? "1.5px solid #0f172a" : "1.5px solid #cbd5e1",
+                              color: "#ffffff",
+                              transition: "all 0.15s ease",
+                            }}
+                          >
+                            {isChecked && <Check size={12} strokeWidth={3} />}
+                          </span>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: "13px", fontWeight: 600, color: "#0f172a" }}>
+                              {item.name}
+                            </div>
+                            <div style={{ fontSize: "10.5px", color: "#64748b" }}>
+                              {item.category} · Stock: <b>{item.stock_qty}</b>
+                              {isChecked && entry
+                                ? ` · Cost: ₹${Number(entry.total_cost || 0).toLocaleString("en-IN")} (@ ₹${Number(entry.unit_cost || 0).toFixed(2)})`
+                                : item.unit_cost > 0
+                                  ? ` · ₹${item.unit_cost}/unit`
+                                  : ""}
+                            </div>
+                          </div>
+                        </button>
+
+                        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+                          <span style={{ fontSize: "12px", color: "#64748b", fontWeight: 500 }}>
+                            Qty
+                          </span>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={draftStr}
+                            disabled={isClosed || isSaving}
+                            onChange={(e) => handleConsumableInputChange(item, e.target.value)}
+                            onBlur={() => handleConsumableInputBlur(item)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                handleConsumableInputBlur(item);
+                              }
+                            }}
+                            aria-label={`${item.name} quantity`}
+                            style={{
+                              width: "64px",
+                              height: "34px",
+                              textAlign: "center",
+                              borderRadius: "999px",
+                              border: isChecked ? "1.5px solid #0f172a" : "1px solid #cbd5e1",
+                              background: "#ffffff",
+                              fontSize: "13px",
+                              fontWeight: 600,
+                              color: isChecked ? "#0f172a" : "#94a3b8",
+                              outline: "none",
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {/* TOTAL REPAIR COST ROLLUP (Moved below Spare Parts Used) */}
             <div
               style={{
@@ -1906,6 +2182,20 @@ export default function RepairJobWorkbench({
                   ₹{totalPartsCost.toLocaleString("en-IN")}
                 </b>
               </div>
+              <div>
+                <small style={{ color: "#8291a5", fontSize: "10px" }}>
+                  Consumables Used
+                </small>
+                <b
+                  style={{
+                    display: "block",
+                    fontSize: "16px",
+                    color: "#4338ca",
+                  }}
+                >
+                  ₹{totalConsumablesCost.toLocaleString("en-IN")}
+                </b>
+              </div>
               <div style={{ textAlign: "right" }}>
                 <small style={{ color: "#8291a5", fontSize: "10px" }}>
                   Total Repair Cost
@@ -1917,7 +2207,7 @@ export default function RepairJobWorkbench({
                     color: "#0176d3",
                   }}
                 >
-                  ₹{totalPartsCost.toLocaleString("en-IN")}
+                  ₹{(totalPartsCost + totalConsumablesCost).toLocaleString("en-IN")}
                 </b>
               </div>
             </div>
@@ -2121,17 +2411,18 @@ export default function RepairJobWorkbench({
           )
             .trim()
             .toLowerCase();
+          const nonConsumableParts = parts.filter((p) => !isConsumableCategory(p.category));
           const modelParts = phoneModelRaw
-            ? parts.filter((p) => {
+            ? nonConsumableParts.filter((p) => {
               const hay = [p.compatible_models, p.name, p.sku]
                 .filter(Boolean)
                 .join(" ")
                 .toLowerCase();
               return hay.includes(phoneModelRaw);
             })
-            : parts;
+            : nonConsumableParts;
           const visibleParts =
-            showAllParts || modelParts.length === 0 ? parts : modelParts;
+            showAllParts || modelParts.length === 0 ? nonConsumableParts : modelParts;
           const selectedPart = visibleParts.find((p) => p.id === partId);
           const availableStock = Number(
             selectedPart?.quantity ?? selectedPart?.current_stock ?? 0

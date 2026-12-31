@@ -605,6 +605,33 @@ tbody tr:hover {
   flex-shrink: 0 !important;
 }
 
+.reports-tabs-nav {
+  border-bottom: 1px solid #e0e7ef;
+  margin-bottom: 18px;
+}
+
+.reports-tab-btn {
+  padding: 10px 16px;
+  border: none;
+  background: none;
+  border-bottom: 3px solid transparent;
+  color: #687b92;
+  font-weight: 500;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.reports-tab-btn.active {
+  border-bottom-color: #0176d3;
+  color: #0176d3;
+  font-weight: 700;
+}
+
 /* ========================================================================= */
 /* MODALS */
 /* ========================================================================= */
@@ -2473,6 +2500,35 @@ select option {
 
   .desktop-tab-label {
     display: none !important;
+  }
+
+  .reports-tabs-nav {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 6px !important;
+    padding: 6px !important;
+    background: #eef2f7 !important;
+    border-radius: 12px !important;
+    border-bottom: none !important;
+    overflow-x: visible !important;
+    white-space: normal !important;
+    margin-bottom: 14px !important;
+  }
+
+  .reports-tab-btn {
+    width: 100%;
+    padding: 9px 10px !important;
+    border-bottom: none !important;
+    border-radius: 8px !important;
+    font-size: 12.5px !important;
+    background: transparent;
+    color: #475569;
+  }
+
+  .reports-tab-btn.active {
+    background: #ffffff !important;
+    color: #0176d3 !important;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
   }
 
   .parts-header-actions {

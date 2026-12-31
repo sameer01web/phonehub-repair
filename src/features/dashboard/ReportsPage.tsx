@@ -30,6 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { getSpareParts, getInventoryBatches, getStockLedger } from "@/features/inventory/inventory";
+import { getAllJobConsumables, type JobConsumableEntry } from "@/features/inventory/supplierFlow";
 import { useAuth, canViewPhoneFinancials } from "@/lib/auth";
 import { supabase } from "@/lib/supabase";
 import CustomSelect from "@/components/CustomSelect";
@@ -184,6 +185,7 @@ export default function ReportsPage() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [qcList, setQcList] = useState<QcCheck[]>([]);
   const [ledger, setLedger] = useState<StockLedgerEntry[]>([]);
+  const [jobConsumablesList, setJobConsumablesList] = useState<JobConsumableEntry[]>([]);
   const [staffList, setStaffList] = useState<Profile[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -213,7 +215,7 @@ export default function ReportsPage() {
       setLoading(true);
     }
     try {
-      const [p, b, d, j, q, l, s] = await Promise.all([
+      const [p, b, d, j, q, l, s, jc] = await Promise.all([
         getSpareParts(),
         getInventoryBatches(),
         getDevices(),
@@ -221,6 +223,7 @@ export default function ReportsPage() {
         getQcChecks(),
         getStockLedger(),
         getStaffProfiles(),
+        getAllJobConsumables().catch(() => [] as JobConsumableEntry[]),
       ]);
       setParts(p);
       setBatches(b);
@@ -229,6 +232,7 @@ export default function ReportsPage() {
       setQcList(q);
       setLedger(l);
       setStaffList(s);
+      setJobConsumablesList(jc);
       if (supabase) {
         try {
           const [remRes, setRes] = await Promise.all([
@@ -460,7 +464,9 @@ export default function ReportsPage() {
   );
 
   const issuedLedger = useMemo(() => {
-    return ledger.filter((l) => l.movement_type === "issue");
+    return ledger.filter(
+      (l) => l.movement_type === "issue" || String(l.movement_type) === "issue_to_job"
+    );
   }, [ledger]);
 
   const totalPartsCostIssued = useMemo(() => {
@@ -478,6 +484,69 @@ export default function ReportsPage() {
   // Helper to get parts issued to a job
   function getPartsForJob(jobId: string) {
     return issuedLedger.filter((l) => l.job_card_id === jobId);
+  }
+
+  function inferPartCategory(partName?: string): string {
+    const n = String(partName || "").toLowerCase();
+    if (!n) return "Other";
+    if (n.includes("display") || n.includes("screen") || n.includes("lcd") || n.includes("oled") || n.includes("touch")) return "Display";
+    if (n.includes("battery") || n.includes("cell")) return "Battery";
+    if (n.includes("camera") || n.includes("lens")) return "Camera";
+    if (n.includes("charg") || n.includes("port") || n.includes("cc flex")) return "Charging";
+    if (n.includes("speaker") || n.includes("ringer") || n.includes("mic")) return "Speaker";
+    if (n.includes("ic") || n.includes("board") || n.includes("motherboard")) return "IC";
+    return "Other";
+  }
+
+  function computeJobCostBreakdown(job: Job) {
+    const devMeta = getJobTargetDisplay(job);
+    const phoneCost = Number(
+      job.device?.purchase_cost ??
+        devices.find((d) => d.id === job.device_id)?.purchase_cost ??
+        0
+    );
+    const partsCost = Number(job.parts_cost || 0);
+    const totalRepairCost = Number(job.total_repair_cost || (job as any).final_cost || partsCost);
+    const laborCost = Number(
+      (job as any).labor_cost || job.actual_labor_cost || Math.max(0, totalRepairCost - partsCost)
+    );
+    const isCompleted = ["completed", "delivered", "final_handover_done"].includes(
+      String(job.status || "").toLowerCase()
+    );
+    const jobIncentive = isCompleted
+      ? getPartsForJob(job.id).reduce((sum, entry) => {
+          const p = parts.find(
+            (x) => x.id === entry.spare_part_id || (entry.sku && x.sku === entry.sku)
+          );
+          const cat = String(p?.category || inferPartCategory(p?.part_name || entry.part_name));
+          const k = Object.keys(incentiveRates).find(
+            (rk) => rk.toLowerCase() === cat.toLowerCase()
+          );
+          const rate = k ? Number(incentiveRates[k] || 0) : 0;
+          return sum + Math.abs(Number(entry.quantity || 1)) * rate;
+        }, 0)
+      : 0;
+    const jobConsumables = jobConsumablesList.filter(
+      (c) => c.job_card_id === job.id && Number(c.quantity || 0) > 0
+    );
+    const consumablesCost = jobConsumables.reduce(
+      (sum, c) => sum + Number(c.total_cost || 0),
+      0
+    );
+    const consumablesSummary = jobConsumables
+      .map((c) => `${c.part_name || c.category || "Item"} ×${c.quantity}`)
+      .join(", ");
+    const actualTotalCost = phoneCost + partsCost + consumablesCost + jobIncentive + laborCost;
+    return {
+      devMeta,
+      phoneCost,
+      partsCost,
+      consumablesCost,
+      consumablesSummary,
+      laborCost,
+      jobIncentive,
+      actualTotalCost,
+    };
   }
 
   // Helper for technician name lookup
@@ -731,22 +800,11 @@ export default function ReportsPage() {
       </div>
 
       {/* Navigation Sub-Tabs */}
-      <div className="tabs-nav" style={{ borderBottom: "1px solid #e0e7ef", marginBottom: "18px" }}>
+      <div className="tabs-nav reports-tabs-nav">
         <button
+          type="button"
+          className={`reports-tab-btn ${activeTab === "technicians" ? "active" : ""}`}
           onClick={() => setActiveTab("technicians")}
-          style={{
-            padding: "10px 16px",
-            border: "none",
-            background: "none",
-            borderBottom: activeTab === "technicians" ? "3px solid #0176d3" : "3px solid transparent",
-            color: activeTab === "technicians" ? "#0176d3" : "#687b92",
-            fontWeight: activeTab === "technicians" ? 700 : 500,
-            cursor: "pointer",
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            fontSize: "13px",
-          }}
         >
           <Users size={16} />
           <span className="desktop-tab-label">Technician Performance Tracking</span>
@@ -754,20 +812,9 @@ export default function ReportsPage() {
         </button>
 
         <button
+          type="button"
+          className={`reports-tab-btn ${activeTab === "operations" ? "active" : ""}`}
           onClick={() => setActiveTab("operations")}
-          style={{
-            padding: "10px 16px",
-            border: "none",
-            background: "none",
-            borderBottom: activeTab === "operations" ? "3px solid #0176d3" : "3px solid transparent",
-            color: activeTab === "operations" ? "#0176d3" : "#687b92",
-            fontWeight: activeTab === "operations" ? 700 : 500,
-            cursor: "pointer",
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            fontSize: "13px",
-          }}
         >
           <Wrench size={16} />
           <span className="desktop-tab-label">Repair Operations & Pipeline</span>
@@ -775,20 +822,9 @@ export default function ReportsPage() {
         </button>
 
         <button
+          type="button"
+          className={`reports-tab-btn ${activeTab === "inventory" ? "active" : ""}`}
           onClick={() => setActiveTab("inventory")}
-          style={{
-            padding: "10px 16px",
-            border: "none",
-            background: "none",
-            borderBottom: activeTab === "inventory" ? "3px solid #0176d3" : "3px solid transparent",
-            color: activeTab === "inventory" ? "#0176d3" : "#687b92",
-            fontWeight: activeTab === "inventory" ? 700 : 500,
-            cursor: "pointer",
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            fontSize: "13px",
-          }}
         >
           <Layers size={16} />
           <span className="desktop-tab-label">Spare Parts &amp; Usage</span>
@@ -796,20 +832,9 @@ export default function ReportsPage() {
         </button>
 
         <button
+          type="button"
+          className={`reports-tab-btn ${activeTab === "qc" ? "active" : ""}`}
           onClick={() => setActiveTab("qc")}
-          style={{
-            padding: "10px 16px",
-            border: "none",
-            background: "none",
-            borderBottom: activeTab === "qc" ? "3px solid #0176d3" : "3px solid transparent",
-            color: activeTab === "qc" ? "#0176d3" : "#687b92",
-            fontWeight: activeTab === "qc" ? 700 : 500,
-            cursor: "pointer",
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            fontSize: "13px",
-          }}
         >
           <ShieldCheck size={16} />
           <span className="desktop-tab-label">Quality Control & Rework Audit</span>
@@ -2915,16 +2940,24 @@ export default function ReportsPage() {
           <div className="section-head" style={{ flexWrap: "wrap", gap: "12px" }}>
             <div>
               <h2>Phone-Wise Repair &amp; Actual Landing Cost Breakdown</h2>
-              <p>Granular cost audit: Phone Purchase Cost + Parts Cost + Tech Incentive + Labor = Actual Total Cost</p>
+              <p>Granular cost audit: Phone Purchase Cost + Parts Cost + Consumables + Tech Incentive + Labor = Actual Total Cost</p>
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                flex: "1 1 280px",
+                maxWidth: "420px",
+              }}
+            >
               <div
                 style={{
                   position: "relative",
                   display: "flex",
                   alignItems: "center",
-                  minWidth: "280px",
-                  maxWidth: "360px",
+                  flex: 1,
+                  minWidth: 0,
                 }}
               >
                 <ScanBarcode
@@ -2951,7 +2984,7 @@ export default function ReportsPage() {
                     width: "100%",
                     height: "36px",
                     paddingLeft: "32px",
-                    paddingRight: costSearchQuery ? "32px" : "10px",
+                    paddingRight: costSearchQuery ? "62px" : "38px",
                     borderRadius: "8px",
                     border: "1px solid #cbd5e1",
                     background: "#ffffff",
@@ -2967,7 +3000,7 @@ export default function ReportsPage() {
                     title="Clear search"
                     style={{
                       position: "absolute",
-                      right: "6px",
+                      right: "32px",
                       background: "transparent",
                       border: "none",
                       color: "#64748b",
@@ -2980,26 +3013,29 @@ export default function ReportsPage() {
                     <X size={14} />
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setCostScannerOpen(true)}
+                  title="Scan Barcode or IMEI with Camera"
+                  style={{
+                    position: "absolute",
+                    right: "6px",
+                    background: "#f1f5f9",
+                    border: "1px solid #e2e8f0",
+                    borderRadius: "6px",
+                    color: "#334155",
+                    cursor: "pointer",
+                    width: "26px",
+                    height: "26px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <Camera size={14} />
+                </button>
               </div>
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setCostScannerOpen(true)}
-                title="Scan Barcode or IMEI with Camera"
-                style={{
-                  height: "36px",
-                  padding: "0 11px",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  fontSize: "12px",
-                  fontWeight: 600,
-                }}
-              >
-                <Camera size={14} />
-                <span>Scan</span>
-              </button>
-              <DollarSign size={19} className="muted" />
+              <DollarSign size={19} className="muted" style={{ flexShrink: 0 }} />
             </div>
           </div>
 
@@ -3013,6 +3049,7 @@ export default function ReportsPage() {
                   <th>Reported Problem</th>
                   <th>Phone Cost (₹)</th>
                   <th>Parts Cost (₹)</th>
+                  <th>Consumables (₹)</th>
                   <th>Tech Incentive (₹)</th>
                   <th>Labor Cost (₹)</th>
                   <th>Status</th>
@@ -3022,7 +3059,7 @@ export default function ReportsPage() {
               <tbody>
                 {costJobsFiltered.length === 0 ? (
                   <tr>
-                    <td colSpan={10} style={{ textAlign: "center", color: "#64748b", padding: "24px" }}>
+                    <td colSpan={11} style={{ textAlign: "center", color: "#64748b", padding: "24px" }}>
                       {costSearchQuery.trim()
                         ? `No phone cost records matching "${costSearchQuery.trim()}".`
                         : "No repair jobs recorded for this period."}
@@ -3030,29 +3067,16 @@ export default function ReportsPage() {
                   </tr>
                 ) : (
                   costJobsFiltered.map((job) => {
-                    const devMeta = getJobTargetDisplay(job);
-                    const phoneCost = Number(
-                      job.device?.purchase_cost ??
-                        devices.find((d) => d.id === job.device_id)?.purchase_cost ??
-                        0
-                    );
-                    const partsCost = Number(job.parts_cost || 0);
-                    const totalRepairCost = Number(job.total_repair_cost || (job as any).final_cost || partsCost);
-                    const laborCost = Number((job as any).labor_cost || job.actual_labor_cost || Math.max(0, totalRepairCost - partsCost));
-
-                    const isCompleted = ["completed", "delivered", "final_handover_done"].includes(
-                      String(job.status || "").toLowerCase()
-                    );
-                    const jobIncentive = isCompleted
-                      ? getPartsForJob(job.id).reduce((sum, entry) => {
-                          const p = parts.find((x) => x.id === entry.spare_part_id);
-                          const cat = String(p?.category || "Other");
-                          const k = Object.keys(incentiveRates).find((rk) => rk.toLowerCase() === cat.toLowerCase());
-                          const rate = k ? Number(incentiveRates[k] || 0) : 0;
-                          return sum + Math.abs(Number(entry.quantity || 1)) * rate;
-                        }, 0)
-                      : 0;
-                    const actualTotalCost = phoneCost + partsCost + jobIncentive + laborCost;
+                    const {
+                      devMeta,
+                      phoneCost,
+                      partsCost,
+                      consumablesCost,
+                      consumablesSummary,
+                      laborCost,
+                      jobIncentive,
+                      actualTotalCost,
+                    } = computeJobCostBreakdown(job);
 
                     return (
                       <tr key={job.id}>
@@ -3098,6 +3122,14 @@ export default function ReportsPage() {
                           <b style={{ color: "#e68a2e" }}>₹{partsCost.toFixed(2)}</b>
                         </td>
                         <td>
+                          <b style={{ color: "#4338ca" }}>₹{consumablesCost.toFixed(2)}</b>
+                          {consumablesSummary && (
+                            <div style={{ fontSize: "9.5px", color: "#64748b", marginTop: "2px" }}>
+                              {consumablesSummary}
+                            </div>
+                          )}
+                        </td>
+                        <td>
                           <b style={{ color: "#0284c7" }}>₹{jobIncentive.toFixed(2)}</b>
                         </td>
                         <td>
@@ -3136,28 +3168,15 @@ export default function ReportsPage() {
               </div>
             ) : (
               costJobsFiltered.map((job) => {
-                const devMeta = getJobTargetDisplay(job);
-                const phoneCost = Number(
-                  job.device?.purchase_cost ??
-                    devices.find((d) => d.id === job.device_id)?.purchase_cost ??
-                    0
-                );
-                const partsCost = Number(job.parts_cost || 0);
-                const totalRepairCost = Number(job.total_repair_cost || (job as any).final_cost || partsCost);
-                const laborCost = Number((job as any).labor_cost || job.actual_labor_cost || Math.max(0, totalRepairCost - partsCost));
-                const isCompleted = ["completed", "delivered", "final_handover_done"].includes(
-                  String(job.status || "").toLowerCase()
-                );
-                const jobIncentive = isCompleted
-                  ? getPartsForJob(job.id).reduce((sum, entry) => {
-                      const p = parts.find((x) => x.id === entry.spare_part_id);
-                      const cat = String(p?.category || "Other");
-                      const k = Object.keys(incentiveRates).find((rk) => rk.toLowerCase() === cat.toLowerCase());
-                      const rate = k ? Number(incentiveRates[k] || 0) : 0;
-                      return sum + Math.abs(Number(entry.quantity || 1)) * rate;
-                    }, 0)
-                  : 0;
-                const actualTotalCost = phoneCost + partsCost + jobIncentive + laborCost;
+                const {
+                  devMeta,
+                  phoneCost,
+                  partsCost,
+                  consumablesCost,
+                  consumablesSummary,
+                  jobIncentive,
+                  actualTotalCost,
+                } = computeJobCostBreakdown(job);
                 return (
                   <div
                     key={job.id}
@@ -3193,24 +3212,33 @@ export default function ReportsPage() {
                         {job.complaint || job.diagnosis || "Diagnosis & Repair"}
                       </div>
                     </div>
-                    <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "5px", fontSize: "11px", textAlign: "center" }}>
-                      <div style={{ background: "#fff", padding: "5px", borderRadius: "6px" }}>
-                        <div style={{ color: "#64748b", fontSize: "9.5px" }}>Phone</div>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: "4px", fontSize: "10.5px", textAlign: "center" }}>
+                      <div style={{ background: "#fff", padding: "5px 3px", borderRadius: "6px" }}>
+                        <div style={{ color: "#64748b", fontSize: "9px" }}>Phone</div>
                         <b style={{ color: "#334155" }}>₹{phoneCost.toFixed(0)}</b>
                       </div>
-                      <div style={{ background: "#fff", padding: "5px", borderRadius: "6px" }}>
-                        <div style={{ color: "#64748b", fontSize: "9.5px" }}>Parts</div>
+                      <div style={{ background: "#fff", padding: "5px 3px", borderRadius: "6px" }}>
+                        <div style={{ color: "#64748b", fontSize: "9px" }}>Parts</div>
                         <b style={{ color: "#e68a2e" }}>₹{partsCost.toFixed(0)}</b>
                       </div>
-                      <div style={{ background: "#fff", padding: "5px", borderRadius: "6px" }}>
-                        <div style={{ color: "#64748b", fontSize: "9.5px" }}>Incentive</div>
+                      <div style={{ background: "#fff", padding: "5px 3px", borderRadius: "6px" }}>
+                        <div style={{ color: "#64748b", fontSize: "9px" }}>Consum.</div>
+                        <b style={{ color: "#4338ca" }}>₹{consumablesCost.toFixed(0)}</b>
+                      </div>
+                      <div style={{ background: "#fff", padding: "5px 3px", borderRadius: "6px" }}>
+                        <div style={{ color: "#64748b", fontSize: "9px" }}>Incentive</div>
                         <b style={{ color: "#0284c7" }}>₹{jobIncentive.toFixed(0)}</b>
                       </div>
-                      <div style={{ background: "#fff", padding: "5px", borderRadius: "6px" }}>
-                        <div style={{ color: "#64748b", fontSize: "9.5px" }}>Actual Total</div>
+                      <div style={{ background: "#fff", padding: "5px 3px", borderRadius: "6px" }}>
+                        <div style={{ color: "#64748b", fontSize: "9px" }}>Total</div>
                         <b style={{ color: "#15945b" }}>₹{actualTotalCost.toFixed(0)}</b>
                       </div>
                     </div>
+                    {consumablesSummary && (
+                      <div style={{ fontSize: "10px", color: "#4338ca" }}>
+                        Consumables: {consumablesSummary}
+                      </div>
+                    )}
                   </div>
                 );
               })
