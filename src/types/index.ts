@@ -37,9 +37,19 @@ export type DeviceStatus =
   | 'sold'
   | string;
 
+export type PhoneDealer = {
+  id: string;
+  short_code: string;
+  dealer_name?: string | null;
+  is_active?: boolean;
+  created_at?: string;
+};
+
 export type Device = {
   id: string;
   shipment_id?: string | null;
+  dealer_id?: string | null;
+  dealer_code?: string | null;
   imei?: string | null;
   imei1?: string | null;
   imei2?: string | null;

@@ -1,6 +1,7 @@
 import { supabase } from "@/lib/supabase";
 import type {
   Device,
+  PhoneDealer,
   Shipment,
   Job,
   CustomerJobSummary,
@@ -90,14 +91,17 @@ export async function getDevices(search = "", statusFilter = ""): Promise<Device
     let parsedColor = d.color;
     let parsedStorage = d.storage_capacity;
     let parsedIssue = d.initial_issue;
+    let parsedDealerCode = d.dealer_code;
 
     if (d.notes) {
       const matchColor = d.notes.match(/Color:\s*([^|\]]+)/i);
       const matchStorage = d.notes.match(/Storage:\s*([^|\]]+)/i);
       const matchIssue = d.notes.match(/Issue:\s*([^|\]]+)/i);
+      const matchDealer = d.notes.match(/Dealer:\s*([^|\]]+)/i);
       if (matchColor && !parsedColor) parsedColor = matchColor[1].trim();
       if (matchStorage && !parsedStorage) parsedStorage = matchStorage[1].trim();
       if (matchIssue && !parsedIssue) parsedIssue = matchIssue[1].trim();
+      if (matchDealer && !parsedDealerCode) parsedDealerCode = matchDealer[1].trim().toUpperCase();
     }
 
     const isNoIssue = !parsedIssue || parsedIssue.toLowerCase() === "no issue (ready)";
@@ -115,9 +119,78 @@ export async function getDevices(search = "", statusFilter = ""): Promise<Device
       color: parsedColor || "Black",
       storage_capacity: parsedStorage || "128GB",
       initial_issue: parsedIssue || null,
+      dealer_code: parsedDealerCode ? String(parsedDealerCode).trim().toUpperCase() : null,
       condition: d.condition || d.condition_grade || "Good",
     };
   }) as Device[];
+}
+
+/**
+ * Fetch phone dealers (Owner/Manager receive full dealer_name; other roles receive only short_code)
+ */
+export async function getPhoneDealers(): Promise<PhoneDealer[]> {
+  if (!supabase) return [];
+  try {
+    const { data, error } = await supabase.rpc("get_phone_dealers_for_user");
+    if (!error && Array.isArray(data)) {
+      return data as PhoneDealer[];
+    }
+  } catch {
+    // Fallback if migration not yet applied
+  }
+  try {
+    const { data, error } = await supabase
+      .from("phone_dealers")
+      .select("id, short_code, dealer_name, is_active, created_at")
+      .eq("is_active", true)
+      .order("short_code", { ascending: true });
+    if (!error && Array.isArray(data)) return data as PhoneDealer[];
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+/**
+ * Create a new Phone Dealer master record (Owner / Manager only)
+ */
+export async function createPhoneDealer(input: {
+  short_code: string;
+  dealer_name: string;
+}): Promise<PhoneDealer> {
+  if (!supabase) throw new Error("Supabase is not configured.");
+  const shortCode = input.short_code.trim().toUpperCase().replace(/\s+/g, "");
+  const dealerName = input.dealer_name.trim();
+  if (!shortCode) throw new Error("Dealer Short Code is required (e.g. SMW, D-01).");
+  if (!dealerName) throw new Error("Dealer Name is required.");
+
+  const { data, error } = await supabase
+    .from("phone_dealers")
+    .insert({
+      short_code: shortCode,
+      dealer_name: dealerName,
+      is_active: true,
+    })
+    .select("id, short_code, dealer_name, is_active, created_at")
+    .single();
+
+  if (error) {
+    if (/duplicate key|unique/i.test(error.message || "")) {
+      throw new Error(`Dealer Short Code "${shortCode}" already exists.`);
+    }
+    throw error;
+  }
+  return data as PhoneDealer;
+}
+
+/**
+ * Delete a Phone Dealer master record (Owner / Manager only).
+ * Existing devices keep their dealer_code snapshot while dealer_id is set null.
+ */
+export async function deletePhoneDealer(id: string): Promise<void> {
+  if (!supabase) throw new Error("Supabase is not configured.");
+  const { error } = await supabase.from("phone_dealers").delete().eq("id", id);
+  if (error) throw error;
 }
 
 /**
@@ -183,10 +256,12 @@ export async function createDevice(device: Omit<Device, "id" | "created_at" | "u
   const cleanStatus = isNoIssueReady ? "ready_for_sale" : normalizeDeviceStatus(device.status || "received");
 
   // Construct structured metadata in notes to guarantee schema safety
+  const normalizedDealerCode = device.dealer_code ? device.dealer_code.trim().toUpperCase() : null;
   const metaParts: string[] = [];
   if (device.color) metaParts.push(`Color: ${device.color}`);
   if (device.storage_capacity) metaParts.push(`Storage: ${device.storage_capacity}`);
   if (device.initial_issue) metaParts.push(`Issue: ${device.initial_issue}`);
+  if (normalizedDealerCode) metaParts.push(`Dealer: ${normalizedDealerCode}`);
 
   let combinedNotes = device.notes?.trim() || "";
   if (metaParts.length > 0) {
@@ -194,20 +269,37 @@ export async function createDevice(device: Omit<Device, "id" | "created_at" | "u
     combinedNotes = combinedNotes ? `${metaTag} ${combinedNotes}` : metaTag;
   }
 
-  const { data, error } = await supabase
+  const insertPayload: Record<string, any> = {
+    shipment_id: device.shipment_id || null,
+    imei: imeiCandidate ? imeiCandidate.replace(/\s+/g, "") : null,
+    serial_number: device.serial_number || null,
+    brand: device.brand,
+    model: device.model,
+    status: cleanStatus,
+    purchase_cost: Number(device.purchase_cost || 0),
+    notes: combinedNotes || null,
+    dealer_id: device.dealer_id || null,
+    dealer_code: normalizedDealerCode,
+  };
+
+  let { data, error } = await supabase
     .from("devices")
-    .insert({
-      shipment_id: device.shipment_id || null,
-      imei: imeiCandidate ? imeiCandidate.replace(/\s+/g, "") : null,
-      serial_number: device.serial_number || null,
-      brand: device.brand,
-      model: device.model,
-      status: cleanStatus,
-      purchase_cost: Number(device.purchase_cost || 0),
-      notes: combinedNotes || null,
-    })
+    .insert(insertPayload)
     .select()
     .single();
+
+  if (error && /column .* of 'devices' in the schema cache/i.test(error.message || "")) {
+    const fallbackInsert = { ...insertPayload };
+    delete fallbackInsert.dealer_id;
+    delete fallbackInsert.dealer_code;
+    const retry = await supabase
+      .from("devices")
+      .insert(fallbackInsert)
+      .select()
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
 
   if (error) throw error;
 
@@ -236,6 +328,8 @@ export async function createDevice(device: Omit<Device, "id" | "created_at" | "u
     color: device.color || "Black",
     storage_capacity: device.storage_capacity || "128GB",
     initial_issue: device.initial_issue || null,
+    dealer_id: data.dealer_id ?? device.dealer_id ?? null,
+    dealer_code: data.dealer_code ?? normalizedDealerCode,
     condition: device.condition || "Good",
   } as Device;
 }
@@ -300,6 +394,10 @@ export async function updateDevice(id: string, updates: Partial<Device>): Promis
   if (updates.color !== undefined) payload.color = updates.color;
   if (updates.storage_capacity !== undefined) payload.storage_capacity = updates.storage_capacity;
   if (updates.initial_issue !== undefined) payload.initial_issue = updates.initial_issue || null;
+  if (updates.dealer_id !== undefined) payload.dealer_id = updates.dealer_id || null;
+  if (updates.dealer_code !== undefined) {
+    payload.dealer_code = updates.dealer_code ? updates.dealer_code.trim().toUpperCase() : null;
+  }
 
   let { data, error } = await supabase
     .from("devices")
@@ -313,6 +411,8 @@ export async function updateDevice(id: string, updates: Partial<Device>): Promis
     delete fallbackPayload.color;
     delete fallbackPayload.storage_capacity;
     delete fallbackPayload.initial_issue;
+    delete fallbackPayload.dealer_id;
+    delete fallbackPayload.dealer_code;
     const retry = await supabase
       .from("devices")
       .update(fallbackPayload)
@@ -428,6 +528,8 @@ export async function bulkImportDevices(
     status?: string;
     notes?: string;
     shipment_id?: string;
+    dealer_id?: string | null;
+    dealer_code?: string | null;
   }>
 ): Promise<{ successCount: number; errors: string[]; createdDevices: Device[] }> {
   if (!supabase) throw new Error("Supabase is not configured.");
@@ -456,6 +558,8 @@ export async function bulkImportDevices(
         purchase_cost: Number(row.purchase_cost || 0),
         notes: row.notes?.trim() || null,
         shipment_id: row.shipment_id || null,
+        dealer_id: row.dealer_id || null,
+        dealer_code: row.dealer_code ? row.dealer_code.trim().toUpperCase() : null,
       });
       createdDevices.push(created);
       successCount++;

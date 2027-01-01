@@ -278,11 +278,12 @@ export default function StickerPrintModal({
           const footerMeta = [custName ? `Cust: ${custName}` : "", qc1 ? `QC1: ${qc1}` : ""]
             .filter(Boolean)
             .join(" · ");
+          const dealerCode = (it.device.dealer_code || "").trim().toUpperCase();
           return `<div class="sticker">
             <div class="top-row">
               <span class="brand">PHONE HUB</span>
               <span class="sr">#${idx + 1}/${expandedStickersToPrint.length}</span>
-              <span class="code">${esc(it.barcode_code)}</span>
+              <span class="code">${esc(it.barcode_code)}${dealerCode ? ` · ${esc(dealerCode)}` : ""}</span>
             </div>
             ${headline ? `<div class="model-line">${esc(headline)}</div>` : ""}
             <div class="bc-wrap"><svg id="sbc-${idx}" data-code="${esc(it.barcode_code)}"></svg></div>

@@ -43,6 +43,9 @@ import {
   updateDevice,
   deleteDevice,
   bulkImportDevices,
+  getPhoneDealers,
+  createPhoneDealer,
+  deletePhoneDealer,
   getDeviceTimeline,
   getDeviceCostSummary,
   getShipments,
@@ -76,6 +79,7 @@ import {
 import { useAuth, canViewPhoneFinancials } from "@/lib/auth";
 import type {
   Device,
+  PhoneDealer,
   DeviceTimelineEvent,
   DeviceCostSummary,
   Shipment,
@@ -95,6 +99,8 @@ interface DynamicRow {
   condition?: DeviceCondition;
   cost?: string;
   issue: string;
+  dealer_id?: string;
+  dealer_code?: string;
 }
 
 export default function DevicesPage() {
@@ -104,6 +110,7 @@ export default function DevicesPage() {
   const isOwner = activeRole === "owner";
   const canEditOrDelete = isOwner || activeRole === "workshop_manager" || activeRole === "manager";
   const showFinancials = canViewPhoneFinancials(activeRole);
+  const canSeeDealerName = isOwner || activeRole === "workshop_manager" || activeRole === "manager";
   const [ownerOtpModal, setOwnerOtpModal] = useState<{
     type: "EDIT" | "DELETE";
     device: Device;
@@ -328,7 +335,15 @@ export default function DevicesPage() {
   const [formReceivedDate, setFormReceivedDate] = useState(new Date().toISOString().split("T")[0]);
   const [formInitialIssue, setFormInitialIssue] = useState("");
   const [formShipmentId, setFormShipmentId] = useState("");
+  const [formDealerId, setFormDealerId] = useState("");
   const [formNotes, setFormNotes] = useState("");
+  const [dealers, setDealers] = useState<PhoneDealer[]>([]);
+  const [showNewDealerBox, setShowNewDealerBox] = useState(false);
+  const [newDealerCode, setNewDealerCode] = useState("");
+  const [newDealerName, setNewDealerName] = useState("");
+  const [savingDealer, setSavingDealer] = useState(false);
+  const [bulkDefaultDealerId, setBulkDefaultDealerId] = useState("");
+  const [editDealerId, setEditDealerId] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [bulkConfirmOpen, setBulkConfirmOpen] = useState(false);
 
@@ -428,13 +443,14 @@ export default function DevicesPage() {
     }
     setError(null);
     try {
-      const [devList, shipList, jobList, qcList, staffList, openMap] = await Promise.all([
+      const [devList, shipList, jobList, qcList, staffList, openMap, dealerList] = await Promise.all([
         getDevices(),
         getShipments(),
         getJobCards().catch(() => [] as Job[]),
         getQcChecks().catch(() => [] as QcCheck[]),
         getStaffProfiles().catch(() => [] as Profile[]),
         getOpenDeviceHandoverMap().catch(() => ({} as Record<string, string>)),
+        getPhoneDealers().catch(() => [] as PhoneDealer[]),
       ]);
       setDevices(devList);
       setShipments(shipList);
@@ -442,6 +458,7 @@ export default function DevicesPage() {
       setQcChecks(qcList);
       setStaffProfiles(staffList.filter((p) => p.is_active !== false));
       setOpenHandoverMap(openMap);
+      setDealers(dealerList);
     } catch (err: any) {
       setError(err?.message || "Failed to load devices");
     } finally {
@@ -634,6 +651,73 @@ export default function DevicesPage() {
   const readyStock = devices.filter((d) => normalizeDeviceStatus(d.status) === "ready_for_sale").length;
   const totalValuation = devices.reduce((sum, d) => sum + Number(d.purchase_cost || 0), 0);
 
+  function formatDealerOption(d: PhoneDealer): string {
+    return canSeeDealerName && d.dealer_name ? `${d.short_code} — ${d.dealer_name}` : d.short_code;
+  }
+
+  function getDealerDisplay(code?: string | null, id?: string | null): string {
+    const match = dealers.find((d) => (id && d.id === id) || (code && d.short_code === code.toUpperCase()));
+    const resolvedCode = match?.short_code || code?.toUpperCase() || "";
+    if (!resolvedCode) return "";
+    if (canSeeDealerName && match?.dealer_name) return `${resolvedCode} — ${match.dealer_name}`;
+    return resolvedCode;
+  }
+
+  async function handleQuickCreateDealer(target: "single" | "bulk" | "edit") {
+    if (!canSeeDealerName) return;
+    setSavingDealer(true);
+    setError(null);
+    try {
+      const created = await createPhoneDealer({
+        short_code: newDealerCode,
+        dealer_name: newDealerName,
+      });
+      setDealers((prev) =>
+        [...prev.filter((d) => d.id !== created.id), created].sort((a, b) =>
+          a.short_code.localeCompare(b.short_code)
+        )
+      );
+      if (target === "single") setFormDealerId(created.id);
+      if (target === "bulk") setBulkDefaultDealerId(created.id);
+      if (target === "edit") setEditDealerId(created.id);
+      setNewDealerCode("");
+      setNewDealerName("");
+      setShowNewDealerBox(false);
+    } catch (err: any) {
+      setError(err?.message || "Failed to save dealer");
+    } finally {
+      setSavingDealer(false);
+    }
+  }
+
+  async function handleDeleteDealer(dealerId: string) {
+    if (!canSeeDealerName || !dealerId) return;
+    const target = dealers.find((d) => d.id === dealerId);
+    if (!target) return;
+    const label = target.dealer_name ? `${target.short_code} (${target.dealer_name})` : target.short_code;
+    if (
+      !window.confirm(
+        `Delete dealer "${label}"? Existing phones will still keep their short code label.`
+      )
+    ) {
+      return;
+    }
+    setSavingDealer(true);
+    setError(null);
+    try {
+      await deletePhoneDealer(dealerId);
+      setDealers((prev) => prev.filter((d) => d.id !== dealerId));
+      if (formDealerId === dealerId) setFormDealerId("");
+      if (bulkDefaultDealerId === dealerId) setBulkDefaultDealerId("");
+      if (editDealerId === dealerId) setEditDealerId("");
+      setDynamicRows((prev) => prev.map((r) => (r.dealer_id === dealerId ? { ...r, dealer_id: "" } : r)));
+    } catch (err: any) {
+      setError(err?.message || "Failed to delete dealer");
+    } finally {
+      setSavingDealer(false);
+    }
+  }
+
   // Single Add Device Submit
   async function handleAddSingleDevice(e: React.FormEvent, openStickerOverride?: boolean) {
     e.preventDefault();
@@ -663,6 +747,7 @@ export default function DevicesPage() {
         !formInitialIssue.trim() || formInitialIssue.trim() === INITIAL_ISSUE_NO_ISSUE
           ? null
           : formInitialIssue.trim();
+      const selectedDealer = dealers.find((d) => d.id === formDealerId);
       const created = await createDevice({
         brand: formBrand.trim(),
         model: formModel.trim(),
@@ -676,6 +761,8 @@ export default function DevicesPage() {
         received_date: formReceivedDate || new Date().toISOString(),
         initial_issue: cleanIssue,
         shipment_id: formShipmentId || null,
+        dealer_id: selectedDealer?.id || null,
+        dealer_code: selectedDealer?.short_code || null,
         notes: formNotes.trim() || null,
       });
       // Fire QC1 inspection & timeline logging in background so single-phone save is instant
@@ -729,6 +816,7 @@ export default function DevicesPage() {
     setFormReceivedDate(new Date().toISOString().split("T")[0]);
     setFormInitialIssue("");
     setFormShipmentId("");
+    setFormDealerId("");
     setFormNotes("");
   }
 
@@ -747,6 +835,7 @@ export default function DevicesPage() {
         condition: last?.condition || "Good",
         cost: last?.cost || "0",
         issue: "",
+        dealer_id: last?.dealer_id || bulkDefaultDealerId || "",
       }));
       return [...prev, ...extra];
     });
@@ -767,6 +856,7 @@ export default function DevicesPage() {
         condition: last?.condition || "Good",
         cost: last?.cost || "0",
         issue: "",
+        dealer_id: last?.dealer_id || bulkDefaultDealerId || "",
       },
     ]);
     return newId;
@@ -844,6 +934,8 @@ export default function DevicesPage() {
           !r.issue.trim() || r.issue.trim() === INITIAL_ISSUE_NO_ISSUE
             ? undefined
             : r.issue.trim();
+        const resolvedDealerId = r.dealer_id || bulkDefaultDealerId || "";
+        const matchedDealer = dealers.find((d) => d.id === resolvedDealerId);
         return {
           brand: r.brand.trim(),
           model: r.model.trim(),
@@ -855,6 +947,8 @@ export default function DevicesPage() {
           initial_issue: cleanIssue,
           status: cleanIssue ? "received" : "ready_for_sale",
           shipment_id: bulkShipmentId || undefined,
+          dealer_id: matchedDealer?.id || null,
+          dealer_code: matchedDealer?.short_code || r.dealer_code || null,
         };
       });
 
@@ -954,14 +1048,22 @@ export default function DevicesPage() {
         const line = lines[i].trim();
         if (!line || line.toLowerCase().startsWith("brand,")) continue;
         const parts = line.split(",").map((s) => s?.trim());
-        let brand = "", model = "", imei = "", color = "Black", storage = "128GB", condition: any = "Good", cost = "0", issue = "";
-        if (parts.length >= 8) {
+        let brand = "", model = "", imei = "", color = "Black", storage = "128GB", condition: any = "Good", cost = "0", issue = "", csvDealerCode = "";
+        if (parts.length >= 9) {
+          [brand, model, imei, color, storage, condition, cost, issue, csvDealerCode] = parts;
+        } else if (parts.length >= 8) {
           [brand, model, imei, color, storage, condition, cost, issue] = parts;
+        } else if (parts.length >= 7) {
+          [brand, model, imei, color, storage, issue, csvDealerCode] = parts;
         } else if (parts.length >= 6) {
           [brand, model, imei, color, storage, issue] = parts;
         } else {
           [brand, model, imei, color, storage] = parts;
         }
+
+        const matchedCsvDealer = csvDealerCode
+          ? dealers.find((d) => d.short_code.toUpperCase() === csvDealerCode.trim().toUpperCase())
+          : dealers.find((d) => d.id === bulkDefaultDealerId);
 
         if (brand && model) {
           rows.push({
@@ -974,6 +1076,8 @@ export default function DevicesPage() {
             purchase_cost: Number(cost || 0),
             initial_issue: issue || undefined,
             shipment_id: bulkShipmentId || undefined,
+            dealer_id: matchedCsvDealer?.id || null,
+            dealer_code: matchedCsvDealer?.short_code || (csvDealerCode ? csvDealerCode.trim().toUpperCase() : null),
           });
         }
       }
@@ -1062,6 +1166,10 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
     setEditStatus(normalizeDeviceStatus(dev.status));
     setEditPurchaseCost(String(dev.purchase_cost || 0));
     setEditIssue(dev.initial_issue || "");
+    const matchedD = dealers.find(
+      (d) => (dev.dealer_id && d.id === dev.dealer_id) || (dev.dealer_code && d.short_code === dev.dealer_code.toUpperCase())
+    );
+    setEditDealerId(matchedD?.id || dev.dealer_id || "");
     const cleanNotes = (dev.notes || "").replace(/\[.*?\]\s*/, "").trim();
     setEditNotes(cleanNotes);
   }
@@ -1069,6 +1177,7 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
   async function handleUpdateDevice(e: React.FormEvent) {
     e.preventDefault();
     if (!editingDevice) return;
+    const selectedEditDealer = dealers.find((d) => d.id === editDealerId);
     const patch = {
       brand: editBrand.trim(),
       model: editModel.trim(),
@@ -1078,6 +1187,8 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
       initial_issue: editIssue.trim() || undefined,
       status: editStatus,
       purchase_cost: Number(editPurchaseCost || 0),
+      dealer_id: selectedEditDealer?.id || null,
+      dealer_code: selectedEditDealer?.short_code || null,
       notes: editNotes.trim(),
     };
 
@@ -1095,6 +1206,7 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
       cmp("RAM / Storage", editingDevice.storage_capacity, patch.storage_capacity);
       cmp("Status", editingDevice.status, patch.status);
       cmp("Initial Issue", editingDevice.initial_issue, patch.initial_issue);
+      cmp("Dealer Code", editingDevice.dealer_code, patch.dealer_code);
       cmp("Notes", editingDevice.notes, patch.notes);
       requestOwnerActionOtp("EDIT", editingDevice, changes, patch);
       return;
@@ -1588,9 +1700,27 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                       )}
                       <td>
                         <b>{d.brand} {d.model}</b>
-                        <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: 2 }}>
-                          {d.storage_capacity || "128GB"} · {d.color || "Black"}
-                          {d.barcode_code ? ` · ${d.barcode_code}` : ""}
+                        <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: 2, display: "flex", alignItems: "center", gap: "5px", flexWrap: "wrap" }}>
+                          <span>
+                            {d.storage_capacity || "128GB"} · {d.color || "Black"}
+                            {d.barcode_code ? ` · ${d.barcode_code}` : ""}
+                          </span>
+                          {d.dealer_code && (
+                            <span
+                              title={getDealerDisplay(d.dealer_code, d.dealer_id)}
+                              style={{
+                                fontSize: "10px",
+                                fontWeight: 700,
+                                padding: "1px 6px",
+                                borderRadius: "4px",
+                                background: "#eef2ff",
+                                color: "#4338ca",
+                                border: "1px solid #c7d2fe",
+                              }}
+                            >
+                              {getDealerDisplay(d.dealer_code, d.dealer_id)}
+                            </span>
+                          )}
                         </div>
                         {d.serial_number && (
                           <div style={{ fontSize: "10px", color: "#64748b" }}>S/N: {d.serial_number}</div>
@@ -2221,6 +2351,95 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                   onChange={(val) => setFormInitialIssue(val === INITIAL_ISSUE_NO_ISSUE ? "" : val)}
                 />
               </div>
+
+              <div style={{ gridColumn: "1 / -1", display: "grid", gap: "6px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                  <span style={{ fontSize: "11px", color: "#687b92", fontWeight: 600 }}>
+                    Dealer / Source Code
+                  </span>
+                  {canSeeDealerName && (
+                    <button
+                      type="button"
+                      onClick={() => setShowNewDealerBox((v) => !v)}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        color: "#0176d3",
+                        fontSize: "11px",
+                        fontWeight: 700,
+                        cursor: "pointer",
+                        padding: 0,
+                      }}
+                    >
+                      {showNewDealerBox ? "Cancel New Dealer" : "+ Add New Dealer"}
+                    </button>
+                  )}
+                </div>
+                <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                  <select
+                    value={formDealerId}
+                    onChange={(e) => setFormDealerId(e.target.value)}
+                    style={{ flex: 1 }}
+                  >
+                    <option value="">-- Select Dealer Code (optional) --</option>
+                    {dealers.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {formatDealerOption(d)}
+                      </option>
+                    ))}
+                  </select>
+                  {canSeeDealerName && formDealerId && (
+                    <button
+                      type="button"
+                      disabled={savingDealer}
+                      onClick={() => void handleDeleteDealer(formDealerId)}
+                      title="Delete selected dealer"
+                      style={{
+                        height: "36px",
+                        padding: "0 10px",
+                        borderRadius: "6px",
+                        border: "1px solid #fecaca",
+                        background: "#fef2f2",
+                        color: "#b42318",
+                        cursor: "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "4px",
+                        fontSize: "11.5px",
+                        fontWeight: 600,
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Trash2 size={13} /> Delete
+                    </button>
+                  )}
+                </div>
+                {canSeeDealerName && showNewDealerBox && (
+                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", background: "#f8fafc", padding: "8px 10px", borderRadius: "8px", border: "1px solid #cbd5e1" }}>
+                    <input
+                      placeholder="Short Code (e.g. SMW)"
+                      value={newDealerCode}
+                      onChange={(e) => setNewDealerCode(e.target.value.toUpperCase())}
+                      style={{ width: "140px" }}
+                    />
+                    <input
+                      placeholder="Full Dealer Name (Private)"
+                      value={newDealerName}
+                      onChange={(e) => setNewDealerName(e.target.value)}
+                      style={{ flex: 1, minWidth: "180px" }}
+                    />
+                    <button
+                      type="button"
+                      className="primary-btn"
+                      disabled={savingDealer}
+                      onClick={() => void handleQuickCreateDealer("single")}
+                      style={{ padding: "7px 12px", fontSize: "12px" }}
+                    >
+                      {savingDealer ? "Saving..." : "Save Dealer"}
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
 
             <label
@@ -2260,7 +2479,7 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
       {/* MODAL: BULK PHONE ENTRY & CSV IMPORT */}
       {showBulkModal && (
         <div className="modal-backdrop">
-          <div className="modal" style={{ maxWidth: "1220px", width: "96vw" }}>
+          <div className="modal" style={{ maxWidth: "1420px", width: "97vw" }}>
             <div className="modal-head bulk-modal-head">
               <div>
                 <h2>Bulk Phone Entry & Import</h2>
@@ -2416,47 +2635,182 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
               )
             )}
 
-            {/* Mode Tabs */}
-            <div style={{ display: "flex", gap: "10px", borderBottom: "1px solid #e2e8f0", marginBottom: "16px" }}>
-              <button
-                type="button"
-                onClick={() => setBulkMode("rows")}
+            {/* Mode Tabs + Inline Dealer Controls on Right */}
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: "12px",
+                flexWrap: "wrap",
+                borderBottom: "1px solid #e2e8f0",
+                paddingBottom: "6px",
+                marginBottom: "10px",
+              }}
+            >
+              <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                <button
+                  type="button"
+                  onClick={() => setBulkMode("rows")}
+                  style={{
+                    padding: "8px 14px",
+                    background: "none",
+                    border: "none",
+                    borderBottom: bulkMode === "rows" ? "3px solid #0176d3" : "3px solid transparent",
+                    color: bulkMode === "rows" ? "#0176d3" : "#64748b",
+                    fontWeight: bulkMode === "rows" ? 700 : 500,
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    fontSize: "13px",
+                  }}
+                >
+                  <TableIcon size={15} /> Multi-Row Dynamic Entry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulkMode("csv")}
+                  style={{
+                    padding: "8px 14px",
+                    background: "none",
+                    border: "none",
+                    borderBottom: bulkMode === "csv" ? "3px solid #0176d3" : "3px solid transparent",
+                    color: bulkMode === "csv" ? "#0176d3" : "#64748b",
+                    fontWeight: bulkMode === "csv" ? 700 : 500,
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    fontSize: "13px",
+                  }}
+                >
+                  <FileSpreadsheet size={15} /> CSV / Excel Import
+                </button>
+              </div>
+
+              <div
                 style={{
-                  padding: "8px 16px",
-                  background: "none",
-                  border: "none",
-                  borderBottom: bulkMode === "rows" ? "3px solid #0176d3" : "3px solid transparent",
-                  color: bulkMode === "rows" ? "#0176d3" : "#64748b",
-                  fontWeight: bulkMode === "rows" ? 700 : 500,
-                  cursor: "pointer",
                   display: "flex",
                   alignItems: "center",
                   gap: "6px",
-                  fontSize: "13px",
+                  flexWrap: "wrap",
+                  fontSize: "12px",
                 }}
               >
-                <TableIcon size={15} /> Multi-Row Dynamic Entry
-              </button>
-              <button
-                type="button"
-                onClick={() => setBulkMode("csv")}
-                style={{
-                  padding: "8px 16px",
-                  background: "none",
-                  border: "none",
-                  borderBottom: bulkMode === "csv" ? "3px solid #0176d3" : "3px solid transparent",
-                  color: bulkMode === "csv" ? "#0176d3" : "#64748b",
-                  fontWeight: bulkMode === "csv" ? 700 : 500,
-                  cursor: "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  fontSize: "13px",
-                }}
-              >
-                <FileSpreadsheet size={15} /> CSV / Excel Import
-              </button>
+                <span style={{ fontWeight: 700, color: "#334155" }}>Dealer:</span>
+                <select
+                  value={bulkDefaultDealerId}
+                  onChange={(e) => setBulkDefaultDealerId(e.target.value)}
+                  style={{
+                    minWidth: "175px",
+                    maxWidth: "240px",
+                    padding: "5px 8px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    fontSize: "12px",
+                    background: "#fff",
+                  }}
+                >
+                  <option value="">-- Select Dealer Code --</option>
+                  {dealers.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {formatDealerOption(d)}
+                    </option>
+                  ))}
+                </select>
+                {bulkMode === "rows" && (
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={() =>
+                      setDynamicRows((prev) => prev.map((r) => ({ ...r, dealer_id: bulkDefaultDealerId })))
+                    }
+                    style={{ fontSize: "11px", padding: "5px 9px" }}
+                  >
+                    Apply to All Rows
+                  </button>
+                )}
+                {canSeeDealerName && bulkDefaultDealerId && (
+                  <button
+                    type="button"
+                    disabled={savingDealer}
+                    onClick={() => void handleDeleteDealer(bulkDefaultDealerId)}
+                    title="Delete selected dealer"
+                    style={{
+                      padding: "5px 8px",
+                      borderRadius: "6px",
+                      border: "1px solid #fecaca",
+                      background: "#fef2f2",
+                      color: "#b42318",
+                      cursor: "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "4px",
+                      fontSize: "11px",
+                      fontWeight: 600,
+                    }}
+                  >
+                    <Trash2 size={12} /> Delete
+                  </button>
+                )}
+                {canSeeDealerName && (
+                  <button
+                    type="button"
+                    onClick={() => setShowNewDealerBox((v) => !v)}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      color: "#0176d3",
+                      fontWeight: 700,
+                      fontSize: "11.5px",
+                      cursor: "pointer",
+                      padding: "4px 6px",
+                    }}
+                  >
+                    {showNewDealerBox ? "Cancel" : "+ Add New Dealer"}
+                  </button>
+                )}
+              </div>
             </div>
+
+            {canSeeDealerName && showNewDealerBox && (
+              <div
+                style={{
+                  display: "flex",
+                  gap: "8px",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  background: "#f8fafc",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: "8px",
+                  padding: "8px 12px",
+                  marginBottom: "10px",
+                }}
+              >
+                <input
+                  placeholder="Short Code (e.g. SMW)"
+                  value={newDealerCode}
+                  onChange={(e) => setNewDealerCode(e.target.value.toUpperCase())}
+                  style={{ width: "145px", padding: "6px 8px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "12px" }}
+                />
+                <input
+                  placeholder="Full Dealer Name (Private)"
+                  value={newDealerName}
+                  onChange={(e) => setNewDealerName(e.target.value)}
+                  style={{ flex: 1, minWidth: "200px", padding: "6px 8px", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "12px" }}
+                />
+                <button
+                  type="button"
+                  className="primary-btn"
+                  disabled={savingDealer}
+                  onClick={() => void handleQuickCreateDealer("bulk")}
+                  style={{ padding: "6px 12px", fontSize: "12px" }}
+                >
+                  {savingDealer ? "Saving..." : "Save Dealer"}
+                </button>
+              </div>
+            )}
 
             {/* TAB 1: DYNAMIC ROWS */}
             {bulkMode === "rows" && (
@@ -2468,15 +2822,16 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                   <table style={{ minWidth: "660px", width: "100%", fontSize: "11px", borderCollapse: "collapse" }}>
                     <thead style={{ background: "#f8fafc", position: "sticky", top: 0, zIndex: 1 }}>
                       <tr>
-                        <th style={{ width: "40px" }}>#</th>
+                        <th style={{ width: "32px" }}>#</th>
                         <th>Brand *</th>
                         <th>Model *</th>
-                        <th style={{ minWidth: "170px" }}>IMEI (Camera / Manual)</th>
+                        <th style={{ minWidth: "145px" }}>IMEI (Camera / Manual)</th>
                         <th>Color</th>
                         <th>Storage</th>
-                        {showFinancials && <th style={{ minWidth: "105px" }}>Phone Cost (₹)</th>}
-                        <th>Initial Issue</th>
-                        <th style={{ width: "40px" }}></th>
+                        {showFinancials && <th style={{ minWidth: "82px" }}>Cost (₹)</th>}
+                        <th style={{ minWidth: "90px" }}>Dealer</th>
+                        <th style={{ minWidth: "145px" }}>Initial Issue</th>
+                        <th style={{ width: "34px" }}></th>
                       </tr>
                     </thead>
                     <tbody>
@@ -2543,7 +2898,7 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                                     );
                                   }
                                 }}
-                                style={{ width: "100%", minWidth: "145px", padding: "5px 6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                                style={{ width: "100%", minWidth: "112px", padding: "5px 6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
                               >
                                 <option value="">-- Brand --</option>
                                 {BRAND_LIST.map((b) => (
@@ -2645,7 +3000,7 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                                     : ["Black", "White", "Blue", "Gold", "Silver", "Green", "Purple", "Red"]
                                 }
                                 placeholder="-- Color --"
-                                style={{ minWidth: "125px" }}
+                                style={{ minWidth: "100px" }}
                                 onChange={(val) => updateDynamicRow(row.id, "color", val)}
                               />
                             </td>
@@ -2655,7 +3010,7 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                                 brand="storage"
                                 options={storageVariantOptions}
                                 placeholder="-- Storage --"
-                                style={{ minWidth: "110px" }}
+                                style={{ minWidth: "92px" }}
                                 onChange={(val) => updateDynamicRow(row.id, "storage", val)}
                               />
                             </td>
@@ -2667,11 +3022,25 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                                   placeholder="0"
                                   value={row.cost || ""}
                                   onChange={(e) => updateDynamicRow(row.id, "cost", e.target.value)}
-                                  style={{ width: "95px", padding: "5px 6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
+                                  style={{ width: "78px", padding: "5px 6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "4px" }}
                                 />
                               </td>
                             )}
-                            <td style={{ minWidth: "185px" }}>
+                            <td>
+                              <select
+                                value={row.dealer_id ?? bulkDefaultDealerId}
+                                onChange={(e) => updateDynamicRow(row.id, "dealer_id", e.target.value)}
+                                style={{ width: "100%", minWidth: "88px", padding: "5px 4px", fontSize: "11.5px", border: "1px solid #cbd5e1", borderRadius: "4px", background: "#fff" }}
+                              >
+                                <option value="">-- Dealer --</option>
+                                {dealers.map((d) => (
+                                  <option key={d.id} value={d.id} title={formatDealerOption(d)}>
+                                    {d.short_code}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td style={{ minWidth: "145px" }}>
                               <IssueMultiSelect
                                 value={row.issue}
                                 placeholder="-- Select Issue --"
@@ -2857,6 +3226,30 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                             {storageVariantOptions.map((opt) => (
                               <option key={opt} value={opt}>
                                 {opt}
+                              </option>
+                            ))}
+                          </select>
+
+                          {showFinancials && (
+                            <input
+                              type="number"
+                              min="0"
+                              placeholder="Cost (₹)"
+                              value={row.cost || ""}
+                              onChange={(e) => updateDynamicRow(row.id, "cost", e.target.value)}
+                              style={{ width: "100%", minWidth: 0, boxSizing: "border-box", padding: "6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "6px", background: "#fff" }}
+                            />
+                          )}
+
+                          <select
+                            value={row.dealer_id ?? bulkDefaultDealerId}
+                            onChange={(e) => updateDynamicRow(row.id, "dealer_id", e.target.value)}
+                            style={{ width: "100%", minWidth: 0, boxSizing: "border-box", padding: "6px", fontSize: "12px", border: "1px solid #cbd5e1", borderRadius: "6px", background: "#fff", ...(showFinancials ? {} : { gridColumn: "1 / -1" }) }}
+                          >
+                            <option value="">-- Dealer Code --</option>
+                            {dealers.map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {formatDealerOption(d)}
                               </option>
                             ))}
                           </select>
@@ -3070,7 +3463,7 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
               <form onSubmit={handleBulkCsvImport}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
                   <span style={{ fontSize: "11px", color: "#64748b" }}>
-                    Format: <code>Brand, Model, IMEI, Color, Storage, Issue</code>
+                    Format: <code>Brand, Model, IMEI, Color, Storage, Issue [, DealerCode]</code>
                   </span>
                   <div style={{ display: "flex", gap: "8px" }}>
                     <button type="button" className="secondary-btn" onClick={loadSampleCsv} style={{ fontSize: "11px", padding: "4px 8px" }}>
@@ -3278,6 +3671,21 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
               </div>
 
               <div style={{ gridColumn: "1 / -1", display: "grid", gap: "7px" }}>
+                <span style={{ fontSize: "11px", color: "#687b92", fontWeight: 600 }}>Dealer / Source Code</span>
+                <select
+                  value={editDealerId}
+                  onChange={(e) => setEditDealerId(e.target.value)}
+                >
+                  <option value="">-- None --</option>
+                  {dealers.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {formatDealerOption(d)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div style={{ gridColumn: "1 / -1", display: "grid", gap: "7px" }}>
                 <span style={{ fontSize: "11px", color: "#687b92", fontWeight: 600 }}>Initial Issue / Reported Complaint</span>
                 <IssueMultiSelect
                   value={editIssue}
@@ -3323,6 +3731,9 @@ Xiaomi, Redmi Note 13, 356890098765434, Blue, 128GB, Speaker muffled`;
                 </h2>
                 <p>
                   IMEI: <code>{active360Device.imei1 || active360Device.imei || "None"}</code> | Storage: <b>{active360Device.storage_capacity || "128GB"}</b> | Status: <b>{formatDeviceStatus(active360Device.status)}</b>
+                  {active360Device.dealer_code ? (
+                    <> | Dealer: <b>{getDealerDisplay(active360Device.dealer_code, active360Device.dealer_id)}</b></>
+                  ) : null}
                 </p>
               </div>
               <button type="button" className="icon-btn" onClick={() => setActive360Device(null)}>×</button>
