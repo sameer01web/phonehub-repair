@@ -280,6 +280,18 @@ export function HandoversPage() {
       ]);
       setData(hData.filter((h) => h.handover_scope !== 'device'));
       setJobs(jData);
+      const validJobIds = new Set(jData.map((j) => j.id));
+      setCustomerHandoverLog((prev) => {
+        const cleaned = prev.filter((entry) => entry.jobId && validJobIds.has(entry.jobId));
+        if (cleaned.length !== prev.length) {
+          try {
+            localStorage.setItem('phonehub_customer_handover_log', JSON.stringify(cleaned));
+          } catch {
+            // ignore storage errors
+          }
+        }
+        return cleaned;
+      });
       setProfiles(pData.filter((p) => p.is_active !== false));
       setDeviceHandovers(shopCtx.handovers);
       setShopDevices(shopCtx.devices);
