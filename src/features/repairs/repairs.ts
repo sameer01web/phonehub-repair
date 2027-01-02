@@ -1656,33 +1656,19 @@ const DELETED_STAFF_KEY = "phonehub_deleted_staff_ids";
 
 export function getDeletedStaffIds(): string[] {
   try {
-    const raw = localStorage.getItem(DELETED_STAFF_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch (e) {
+    localStorage.removeItem(DELETED_STAFF_KEY);
+  } catch {
     // Ignore
   }
   return [];
 }
 
-export function markStaffAsDeleted(userId: string) {
-  try {
-    const list = getDeletedStaffIds();
-    if (!list.includes(userId)) {
-      list.push(userId);
-      localStorage.setItem(DELETED_STAFF_KEY, JSON.stringify(list));
-    }
-  } catch (e) {
-    // Ignore
-  }
+export function markStaffAsDeleted(_userId: string) {
+  // No-op: staff deletion is persisted directly in Postgres
 }
 
-export function clearStaffAsDeleted(userId: string) {
-  try {
-    const list = getDeletedStaffIds().filter((id) => id !== userId);
-    localStorage.setItem(DELETED_STAFF_KEY, JSON.stringify(list));
-  } catch (e) {
-    // Ignore
-  }
+export function clearStaffAsDeleted(_userId: string) {
+  // No-op: staff deletion is persisted directly in Postgres
 }
 
 export function getStaffStatusOverrides(): Record<string, boolean> {
@@ -1728,7 +1714,11 @@ export function isStaffMemberActive(member: Profile): boolean {
  */
 export async function getStaffProfiles(): Promise<Profile[]> {
   const overrides = getStaffStatusOverrides();
-  const deletedIds = getDeletedStaffIds();
+  try {
+    localStorage.removeItem(DELETED_STAFF_KEY);
+  } catch {
+    // Ignore
+  }
   if (!supabase) return [];
   try {
     let { data, error } = await supabase
@@ -1745,7 +1735,7 @@ export async function getStaffProfiles(): Promise<Profile[]> {
     }
     if (!error && data) {
       return (data as Profile[])
-        .filter((p) => !deletedIds.includes(p.id) && !p.full_name?.startsWith("[DELETED]"))
+        .filter((p) => !p.full_name?.startsWith("[DELETED]"))
         .map((p) => ({
           ...p,
           is_active: overrides[p.id] !== undefined ? overrides[p.id] : p.is_active !== false,
@@ -1761,8 +1751,6 @@ export async function getStaffProfiles(): Promise<Profile[]> {
  * Permanently delete a staff member profile, unlinking assignments and foreign references
  */
 export async function deleteStaffProfile(staffId: string): Promise<{ success: boolean; message?: string }> {
-  // 1. Mark in local deleted registry immediately so it never shows up in UI again even on page reload
-  markStaffAsDeleted(staffId);
   clearStaffStatusOverride(staffId);
 
   if (!supabase) {
